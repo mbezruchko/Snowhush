@@ -257,8 +257,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         let modes = Mode.allCases.filter(Preferences.modes.contains)
         mixedItem.state = Preferences.mixed ? .on : .off
         for (item, mode) in modeItems { item.state = modes.contains(mode) ? .on : .off }
-        // Rain neither heaps up nor lies about to clear away.
-        let heaps = modes.filter { $0 != .rain }
+        // Rain neither heaps up nor lies about to clear away, and fog lies on nothing.
+        let heaps = modes.filter { $0 != .rain && $0 != .fog }
+        let settles = modes.contains { $0 != .fog }
+        accumulateItem.isHidden = !settles
+        surfacesItem.isHidden = !settles || !accumulateRow.open
         meltItem.isHidden = heaps.isEmpty
         clearItem.isHidden = heaps.isEmpty
         meltItem.title = tr(heaps.contains(.snow) ? "melt.snow" : heaps == [.blossom] ? "melt.blossom" : "melt.autumn")
@@ -408,7 +411,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         statusItem.button?.image = Self.icon(halloween: halloween, dimmed: Preferences.intensity <= 0)
     }
 
-    private static let symbol: [Mode: String] = [.snow: "snowflake", .autumn: "leaf", .rain: "cloud.rain"]
+    private static let symbol: [Mode: String] = [.snow: "snowflake", .autumn: "leaf", .rain: "cloud.rain", .fog: "cloud.fog"]
+
 
     /// The integrated GPU on a Mac with two: asking for the default device would wake the discrete one and hold it
     /// awake for as long as the snow falls. The devices left unused are let go before the discrete GPU powers up.

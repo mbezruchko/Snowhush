@@ -78,7 +78,7 @@ final class SnowLayer {
 
     private let depth: Float
     private let phases: (Float, Float)
-    private var corner: (radius: Float, exponent: Float) = (0, 2)
+    private(set) var corner: (radius: Float, exponent: Float) = (0, 2)
     private var supported: [Bool]
     private var supportedRange: ClosedRange<Int>?
     private var parity = false

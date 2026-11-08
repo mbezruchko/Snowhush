@@ -21,6 +21,32 @@ struct Uniforms {
     float4 lantern;
     float4 shake;
     float4 pumpkins[3];
+    float fog;
+};
+
+struct FogUniforms {
+    float4 dock;
+    float2 extent;
+    float2 cells;
+    float2 cursor;
+    float2 stir;
+    float2 dockMotion;
+    float cell;
+    float shadeCell;
+    float dt;
+    float time;
+    float wind;
+    float level;
+    float windows;
+    float resetA;
+    float resetB;
+    float phase;
+    float fill;
+    float tile;
+    float tileColumns;
+    float dockRadius;
+    float tileRows;
+    float targetMass;
 };
 
 struct Sprite {
@@ -924,6 +950,300 @@ fragment float4 glassFragment(GlassOut in [[stage_in]], texture2d<half, access::
     float glow = (rimLight + specular + crescent + 0.01) * mask;
     float alpha = shade * mask + shadow;
     return float4(float3(0.95, 0.975, 1.0) * u.light.rgb * min(glow, 1.0), alpha);
+}
+
+static float valueNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 w = f * f * (3.0 - 2.0 * f);
+    float a = hash(i);
+    float b = hash(i + float2(1.0, 0.0));
+    float c = hash(i + float2(0.0, 1.0));
+    float d = hash(i + float2(1.0, 1.0));
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+static float fbm(float2 p, int octaves) {
+    float sum = 0.0;
+    float amplitude = 0.5;
+    float total = 0.0;
+    for (int i = 0; i < octaves; i++) {
+        sum += amplitude * valueNoise(p);
+        total += amplitude;
+        p = p * 2.03 + float2(17.1, 9.3);
+        amplitude *= 0.5;
+    }
+    return sum / total;
+}
+
+/// How much of the fog the screen would hold at a height with nothing stirring it: thickest along the very bottom,
+/// thinning away the higher up, and reaching higher the more fog is asked for.
+static float fogRest(float y, float level) {
+    float reach = 15.0 + 30.0 * level;
+    return exp(-max(y - 8.0, 0.0) / reach) * (0.7 + 0.3 * level);
+}
+
+/// The air's slow stirring of its own: the curl of a drifting noise, so it neither gathers nor thins the fog.
+static float2 fogBreath(float2 p, float time) {
+    float2 q = p / 340.0 + float2(time * 0.021, time * 0.013);
+    float e = 0.02;
+    float dy = fbm(q + float2(0.0, e), 2) - fbm(q - float2(0.0, e), 2);
+    float dx = fbm(q + float2(e, 0.0), 2) - fbm(q - float2(e, 0.0), 2);
+    return float2(dy, -dx) / (2.0 * e);
+}
+
+constexpr sampler fogSampler(filter::linear, address::clamp_to_edge, coord::normalized);
+
+static float2 fogPoint(uint2 gid, constant FogUniforms &f) { return (float2(gid) + 0.5) * f.cell; }
+
+static int2 fogClamp(int2 at, constant FogUniforms &f) { return clamp(at, int2(0), int2(f.cells) - 1); }
+
+/// How far `p` is outside a box with rounded corners, left, bottom, right, top; negative inside.
+static float fogRoundBox(float2 p, float4 box, float radius) {
+    float2 extent = (box.zw - box.xy) * 0.5;
+    radius = min(radius, min(extent.x, extent.y));
+    float2 d = abs(p - (box.xy + box.zw) * 0.5) - (extent - radius);
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - radius;
+}
+
+/// How far `p` is outside the Dock's shelf, or a long way with no Dock out.
+static float fogDockEdge(float2 p, constant FogUniforms &f) {
+    return f.dock.w > f.dock.y ? fogRoundBox(p, f.dock, f.dockRadius) : 1.0e5;
+}
+
+/// Whether the cell is solid: past the screen's bottom or top. Past the sides the air flows freely. The Dock is no
+/// wall: the fog lies on under it, out of sight, so its sliding in and out neither makes nor takes any.
+static bool fogSolid(int2 at, constant FogUniforms &f) {
+    return at.y < 0 || at.y >= int(f.cells.y);
+}
+
+/// Marks the tiles of the screen that hold any fog, one thread a tile, for the haze to be drawn over those alone.
+kernel void fogTiles(texture2d<float, access::read> density [[texture(0)]], constant FogUniforms &f [[buffer(0)]],
+                     device uint *tiles [[buffer(2)]], device float *sums [[buffer(3)]], uint2 gid [[thread_position_in_grid]]) {
+    uint columns = uint(f.tileColumns);
+    if (gid.x >= columns || gid.y >= uint(f.tileRows)) return;
+    int span = int(f.tile / f.cell);
+    int2 from = int2(gid) * span;
+    int2 to = min(from + span, int2(f.cells));
+    bool any = false;
+    float sum = 0.0;
+    for (int y = max(from.y - 1, 0); y < min(to.y + 1, int(f.cells.y)); y++) {
+        for (int x = max(from.x - 1, 0); x < min(to.x + 1, int(f.cells.x)); x++) {
+            float rho = density.read(uint2(x, y)).r;
+            any = any || rho > 0.002;
+            if (x >= from.x && x < to.x && y >= from.y && y < to.y) sum += rho;
+        }
+    }
+    tiles[gid.y * columns + gid.x] = any ? 1u : 0u;
+    sums[gid.y * columns + gid.x] = sum;
+}
+
+/// Adds up how much fog there is, for the next step to keep it to its budget: the Dock, the cursor and the windows
+/// move the fog about, they neither make nor take any.
+kernel void fogBudget(constant FogUniforms &f [[buffer(0)]], device const float *sums [[buffer(3)]], device float *budget [[buffer(4)]],
+                      uint gid [[thread_position_in_grid]]) {
+    if (gid != 0) return;
+    int count = int(f.tileColumns) * int(f.tileRows);
+    float total = 0.0;
+    for (int i = 0; i < count; i++) total += sums[i];
+    budget[0] = total;
+}
+
+/// How the window over `p` is being moved, if one is: the fog hangs in front of the windows, so a still window
+/// leaves the air alone, and a moving one sweeps it along.
+static float2 fogPush(float2 p, constant FogUniforms &f, constant float4 *windows) {
+    int count = int(f.windows);
+    for (int i = 0; i < count; i++) {
+        float4 w = windows[2 * i];
+        float2 motion = windows[2 * i + 1].xy;
+        if (dot(motion, motion) > 1.0 && p.x > w.x - 12.0 && p.x < w.z + 12.0 && p.y > w.y - 12.0 && p.y < w.w + 12.0) return motion;
+    }
+    return float2(0.0);
+}
+
+/// Carries the air's velocity along with the air and pushes on it: the breeze the air follows, more slowly where
+/// the fog is thick and heavy; the fog's weight, sinking where it is thicker; the air's own slow stirring; and the
+/// cursor, which drags the air near it along. Inside a window the air moves with the window.
+kernel void fogAdvect(texture2d<float, access::sample> velocity [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                      texture2d<float, access::sample> density [[texture(2)]], constant FogUniforms &f [[buffer(0)]],
+                      constant float4 *windows [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;
+    if (f.fill > 0.5) { out.write(float4(0.0), gid); return; }
+    float2 p = fogPoint(gid, f);
+    float2 push = fogPush(p, f, windows);
+    float2 v = velocity.read(gid).xy;
+    float2 back = p - v * f.dt;
+    float2 u = velocity.sample(fogSampler, back / f.extent).xy;
+    float rho = density.sample(fogSampler, p / f.extent).r;
+
+    float settle = 1.0 - exp(-f.dt / 9.0);
+    u.x += (f.wind * (1.0 - 0.55 * saturate(rho)) - u.x) * settle;
+    u.y -= 6.0 * rho * f.dt;
+    u += fogBreath(p, f.time) * 2.2 * f.dt;
+    float2 away = p - f.cursor;
+    float reach = exp(-dot(away, away) / (2.0 * 24.0 * 24.0));
+    u += (f.stir * 0.45 - u) * reach * min(1.0, f.dt * 8.0);
+    if (dot(push, push) > 0.0) u += (push * 0.6 - u) * min(1.0, f.dt * 6.0);
+    // The Dock sliding up spreads the fog near it out past its ends, along the ground only, the more the nearer its
+    // ends. Sliding down it leaves the fog to settle back on its own: drawn in, the two sides would meet over the
+    // middle and heap up there.
+    float lift = clamp(f.dockMotion.y, 0.0, 400.0);
+    float curling = 0.0;
+    if (f.dock.z > f.dock.x) {
+        float halfWidth = (f.dock.z - f.dock.x) * 0.5;
+        float center = (f.dock.x + f.dock.z) * 0.5;
+        float side = p.x < center ? -1.0 : 1.0;
+        // Off each end the fog swept out rolls over as it runs into the still air, its bottom running outward.
+        float2 eye = float2(side < 0.0 ? f.dock.x - 15.0 : f.dock.z + 15.0, 32.0);
+        float2 r = p - eye;
+        float roll = exp(-dot(r, r) / (2.0 * 42.0 * 42.0));
+        curling = exp(-dot(r, r) / (2.0 * 90.0 * 90.0)) * saturate(lift / 60.0);
+        if (lift > 5.0) {
+            float along = (p.x - center) / halfWidth;
+            float near = 1.0 - saturate(max(fogDockEdge(p, f), 0.0) / 60.0);
+            u.x += (clamp(along, -1.0, 1.0) * lift * 0.7 - u.x) * near * min(1.0, f.dt * 10.0);
+            float2 swirl = side * float2(-r.y, r.x) / 42.0 * lift * 0.9;
+            u += (swirl - u) * roll * min(1.0, f.dt * 8.0);
+        }
+    }
+    // Heavy, cold fog lies in a stable layer: it flows along the ground readily and resists being lifted. Only the
+    // cursor's stirring and the rolls off the Dock's ends turn it over.
+    if (u.y > 0.0) u.y *= mix(exp(-f.dt / 0.2), 1.0, max(reach, curling * 0.85));
+    u *= exp(-f.dt / 3.0);
+    float speed = length(u);
+    if (speed > 300.0) u *= 300.0 / speed;
+    out.write(float4(u, 0.0, 0.0), gid);
+}
+
+kernel void fogDivergence(texture2d<float, access::read> velocity [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                          constant FogUniforms &f [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;
+    int2 at = int2(gid);
+    float l = velocity.read(uint2(fogClamp(at + int2(-1, 0), f))).x;
+    float r = velocity.read(uint2(fogClamp(at + int2(1, 0), f))).x;
+    float b = at.y > 0 ? velocity.read(uint2(at + int2(0, -1))).y : 0.0;
+    float t = at.y + 1 < int(f.cells.y) ? velocity.read(uint2(at + int2(0, 1))).y : 0.0;
+    out.write(float4(((r - l) + (t - b)) * 0.5 / f.cell), gid);
+}
+
+/// One Jacobi sweep of the pressure, which keeps the air from gathering or thinning: next to a solid the pressure
+/// is the cell's own.
+kernel void fogPressure(texture2d<float, access::read> pressure [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                        texture2d<float, access::read> divergence [[texture(2)]], constant FogUniforms &f [[buffer(0)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;
+    int2 at = int2(gid);
+    if (f.fill > 0.5 || fogSolid(at, f)) { out.write(float4(0.0), gid); return; }
+    float c = pressure.read(gid).r;
+    float l = fogSolid(at + int2(-1, 0), f) ? c : pressure.read(uint2(fogClamp(at + int2(-1, 0), f))).r;
+    float r = fogSolid(at + int2(1, 0), f) ? c : pressure.read(uint2(fogClamp(at + int2(1, 0), f))).r;
+    float b = fogSolid(at + int2(0, -1), f) ? c : pressure.read(uint2(fogClamp(at + int2(0, -1), f))).r;
+    float t = fogSolid(at + int2(0, 1), f) ? c : pressure.read(uint2(fogClamp(at + int2(0, 1), f))).r;
+    float d = divergence.read(gid).r;
+    out.write(float4((l + r + b + t - d * f.cell * f.cell) * 0.25), gid);
+}
+
+/// Takes the pressure's push out of the velocity, keeping the air from flowing through the screen's bottom or top,
+/// then carries the fog along with the air, and the coordinates its detail is drawn with, so the detail flows too.
+/// Left alone, the fog comes back to its resting layer: quickly where it is thin, slowly where the air has heaped it.
+kernel void fogCarry(texture2d<float, access::read> velocity [[texture(0)]], texture2d<float, access::read> pressure [[texture(1)]],
+                     texture2d<float, access::write> velocityOut [[texture(2)]], texture2d<float, access::sample> density [[texture(3)]],
+                     texture2d<float, access::write> densityOut [[texture(4)]], texture2d<float, access::sample> coords [[texture(5)]],
+                     texture2d<float, access::write> coordsOut [[texture(6)]], constant FogUniforms &f [[buffer(0)]],
+                     device const float *budget [[buffer(4)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= densityOut.get_width() || gid.y >= densityOut.get_height()) return;
+    int2 at = int2(gid);
+    float2 p = fogPoint(gid, f);
+    float own = pressure.read(gid).r;
+    bool sl = fogSolid(at + int2(-1, 0), f), sr = fogSolid(at + int2(1, 0), f);
+    bool sb = fogSolid(at + int2(0, -1), f), st = fogSolid(at + int2(0, 1), f);
+    float l = sl ? own : pressure.read(uint2(fogClamp(at + int2(-1, 0), f))).r;
+    float r = sr ? own : pressure.read(uint2(fogClamp(at + int2(1, 0), f))).r;
+    float b = sb ? own : pressure.read(uint2(fogClamp(at + int2(0, -1), f))).r;
+    float t = st ? own : pressure.read(uint2(fogClamp(at + int2(0, 1), f))).r;
+    float2 u = velocity.read(gid).xy - float2(r - l, t - b) * 0.5 / f.cell;
+    if (sb) u.y = max(u.y, 0.0);
+    if (st) u.y = min(u.y, 0.0);
+    velocityOut.write(float4(u, 0.0, 0.0), gid);
+
+    float rest = fogRest(p.y, f.level);
+    if (f.fill > 0.5) {
+        densityOut.write(float4(rest), gid);
+        coordsOut.write(float4(0.0), gid);
+        return;
+    }
+    float2 back = (p - u * f.dt) / f.extent;
+    float rho = density.sample(fogSampler, back).r;
+    // The fog spreads into the air around it a little, which softens the rolls into fog rather than smoke.
+    float2 step = 1.0 / f.cells;
+    float around = (density.sample(fogSampler, back + float2(step.x, 0.0)).r + density.sample(fogSampler, back - float2(step.x, 0.0)).r
+                    + density.sample(fogSampler, back + float2(0.0, step.y)).r + density.sample(fogSampler, back - float2(0.0, step.y)).r) * 0.25;
+    rho = mix(rho, around, 1.0 - exp(-f.dt / 2.5));
+    // Heavy fog slumps back into its resting layer, as much of it as there is: what was swept aside or lifted settles
+    // where it should lie, the faster the higher it was carried, without any being made or lost. Apart from that the
+    // fog comes slowly back to its budget.
+    float ratio = clamp(budget[0] / max(f.targetMass, 1.0), 0.5, 2.0);
+    float high = saturate((p.y - 40.0) / 120.0);
+    rho += (rest * ratio - rho) * (1.0 - exp(-f.dt / mix(8.0, 1.5, high)));
+    rho += rest * (1.0 - ratio) * (1.0 - exp(-f.dt / 15.0));
+    densityOut.write(float4(clamp(rho, 0.0, 1.5)), gid);
+    // The detail's coordinates are kept as how far they have been carried from the cell, which half floats hold
+    // finely enough; carried along, they shift by the step just taken.
+    float4 c = coords.sample(fogSampler, back) - float4(u, u) * f.dt;
+    if (f.resetA > 0.5) c.xy = 0.0;
+    if (f.resetB > 0.5) c.zw = 0.0;
+    coordsOut.write(c, gid);
+}
+
+/// Shades the fog from its density: billows and finer wisps drawn into it along the coordinates the air carries,
+/// so they flow with it, and the fog thickening as light does through it, never quite to white.
+kernel void fogShade(texture2d<float, access::sample> density [[texture(0)]], texture2d<float, access::sample> coords [[texture(1)]],
+                     texture2d<float, access::write> out [[texture(2)]], constant FogUniforms &f [[buffer(0)]],
+                     constant float4 *windows [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;
+    float2 p = (float2(gid) + 0.5) * f.shadeCell;
+    float2 uv = p / f.extent;
+    float rho = density.sample(fogSampler, uv).r;
+    if (rho < 0.002) { out.write(float4(0.0), gid); return; }
+    float4 c = coords.sample(fogSampler, uv) + float4(p, p);
+    float billowA = fbm(c.xy / 230.0 + 3.7, 2);
+    float billowB = fbm(c.zw / 230.0 + 3.7, 2);
+    float wispA = fbm(c.xy / 70.0, 3);
+    float wispB = fbm(c.zw / 70.0, 3);
+    float billow = mix(billowA, billowB, f.phase);
+    float wisp = mix(wispA, wispB, f.phase);
+    float thick = rho * (0.6 + 0.8 * billow) * (0.55 + 0.9 * wisp);
+    float alpha = 1.0 - exp(-thick * 1.9);
+    // In front of a window the fog shows thinner, so what the window shows stays readable through it.
+    int count = int(f.windows);
+    float over = 0.0;
+    for (int i = 0; i < count; i++) {
+        over = max(over, smoothstep(6.0, -6.0, fogRoundBox(p, windows[2 * i], windows[2 * i + 1].z)));
+    }
+    if (f.dock.w > f.dock.y) alpha *= smoothstep(-3.0, 3.0, fogRoundBox(p, f.dock, f.dockRadius));
+    out.write(float4(alpha * (1.0 - 0.45 * over)), gid);
+}
+
+/// One tile of the screen for the haze, or nothing where the tile holds no fog.
+vertex GlassOut hazeVertex(uint vid [[vertex_id]], uint iid [[instance_id]], constant FogUniforms &f [[buffer(2)]],
+                           device const uint *tiles [[buffer(3)]]) {
+    GlassOut out;
+    if (tiles[iid] == 0) { out.position = float4(-3.0, -3.0, 0.0, 1.0); return out; }
+    uint columns = uint(f.tileColumns);
+    float2 corner = float2(float(iid % columns), float(iid / columns)) * f.tile;
+    float2 unit = float2(float((vid == 1 || vid == 2 || vid == 4) ? 1 : 0), float((vid >= 2 && vid != 3) ? 1 : 0));
+    float2 p = (corner + unit * f.tile) / f.extent * 2.0 - 1.0;
+    out.position = float4(p, 0.0, 1.0);
+    return out;
+}
+
+/// The fog stretched over the frame, lit as the snow is, a little noise keeping its soft gradients from banding.
+fragment float4 hazeFragment(GlassOut in [[stage_in]], texture2d<float> fog [[texture(0)]], constant Uniforms &u [[buffer(1)]]) {
+    constexpr sampler stretched(filter::linear, address::clamp_to_edge);
+    float2 at = in.position.xy / (u.viewSize * u.scale);
+    at.y = 1.0 - at.y;
+    float alpha = saturate(fog.sample(stretched, at).r * 0.8 * u.fog + (hash(in.position.xy) - 0.5) / 255.0);
+    return float4(float3(0.87, 0.9, 0.94) * u.light.rgb * alpha, alpha);
 }
 
 fragment float4 spriteFragment(SpriteVaryings v [[stage_in]], float2 coord [[point_coord]], constant Uniforms &u [[buffer(1)]]) {

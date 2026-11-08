@@ -2,9 +2,9 @@ import CoreGraphics
 import Foundation
 import simd
 
-/// What falls: snow, autumn leaves, rain or cherry blossom petals.
+/// What falls: snow, autumn leaves, rain or cherry blossom petals; or fog, which drifts instead and mixes with any.
 enum Mode: Int, CaseIterable {
-    case snow, autumn, rain, blossom
+    case snow, autumn, rain, blossom, fog
 
     /// Falls as leaves and heaps up as they do: autumn's, or cherry blossom petals.
     var leafy: Bool { self == .autumn || self == .blossom }
@@ -636,7 +636,7 @@ final class SnowSimulation {
         didSet {
             guard modes != oldValue else { return }
             updateTarget()
-            if !Set(oldValue).isSubset(of: modes) {
+            if !Set(Self.falling(oldValue)).isSubset(of: fallingKinds) {
                 lying.removeAll()
                 flakes = flakes.prefix(targetFlakes).map { makeFlake(kind: pickKind(), y: $0.position.y) }
             }
@@ -647,6 +647,28 @@ final class SnowSimulation {
     /// All that heaps up is leaves: autumn's, cherry blossom petals or both.
     var leafy: Bool { modes.contains(where: \.leafy) && !modes.contains(.snow) }
     var raining: Bool { modes.contains(.rain) }
+    /// What of `modes` falls: all but the fog.
+    var fallingKinds: [Mode] { Self.falling(modes) }
+    private static func falling(_ modes: [Mode]) -> [Mode] { modes.filter { $0 != .fog } }
+    /// How far the fog has come in, easing in and out with the mode: zero without it.
+    private(set) var fog: Float = 0
+    /// The wind the fog's air moves with, in points a second.
+    private(set) var fogWind: Float = 0
+    /// When the cursor last stirred the fog: it is drawn at the lively rate while it swirls.
+    private var fogStirredAt: Double = -10
+    private let fogFade: Float = 4
+    /// How thick the fog shows, faded with the falling snow's opacity.
+    var fogShown: Float { fog * fallingOpacity }
+    /// The cursor stirring the fog: where and how fast; nil while it is still.
+    var fogStir: (center: SIMD2<Float>, velocity: SIMD2<Float>)? { cursorWake() }
+    /// The windows the fog flows around, each as its frame, left, bottom, right, top, followed by how fast it moves.
+    private(set) var fogObstacles: [SIMD4<Float>] = []
+    private var fogWindows: [SIMD4<Float>] = []
+    /// The Dock's shelf as the fog knows it, left, bottom, right, top, eased after the Dock so that the shelf sliding
+    /// in or growing never jolts the fog, and how fast its top moves.
+    private(set) var fogDock = SIMD4<Float>(0, 0, 0, 0)
+    private(set) var fogDockMotion = SIMD2<Float>(0, 0)
+    private(set) var fogDockRadius: Float = 0
     private var restyled = false
     /// The modes waiting for the gust to clear the screen, so one kind never turns into the other in sight.
     private var nextMode: [Mode]?
@@ -683,7 +705,7 @@ final class SnowSimulation {
     var isEmpty: Bool {
         intensity <= 0 && !halloween && flakes.isEmpty && grains.isEmpty && motes.isEmpty && ghosts.isEmpty
             && fallingSigns.isEmpty && snowballs.isEmpty && gust == nil && dormant.isEmpty && parking.isEmpty && lying.isEmpty && nextMode == nil
-            && splashes.isEmpty && glassDrops.isEmpty && !wet
+            && splashes.isEmpty && glassDrops.isEmpty && !wet && fog <= 0
             && !layers.contains { $0.top > 0 }
     }
     /// Running drops or beads on the glass, drawn from a field of their own.
@@ -718,6 +740,7 @@ final class SnowSimulation {
         trackCursor(point, dt: dt)
         for ledge in ledgeList where !ledge.carried { confine(ledge) }
         blow(dt: dt)
+        drift(dt: dt)
         skim(dt: dt)
         ledgeSpans = ledgeList.map { (x: $0.base.x, count: $0.count) }
         advanceFlakes(dt: dt)
@@ -743,7 +766,7 @@ final class SnowSimulation {
         // Only a cursor that actually displaces snow needs the full rate; one passing near it or resting in it changes nothing.
         let pushed = clock - lastWindowMotion < 0.6 || clock - lastCursorPush < 0.3 || gust != nil || !snowballs.isEmpty || clock - hitAt < 0.6
         // The steady trickle off window corners is a few tiny grains at a time; they read fine at the calm rate.
-        let flying = grains.count > 24 || clock < scatteredUntil || abs(slideWind) > 20
+        let flying = grains.count > 24 || clock < scatteredUntil || abs(slideWind) > 20 || clock - fogStirredAt < 0.6
         if pushed {
             pace = .interactive
         } else if flying {
@@ -2508,7 +2531,13 @@ final class SnowSimulation {
     private func recycle(_ i: Int) {
         let was = flakes[i].kind
         // One of a kind no longer falling, such as a scattered window's, comes back as one that does.
-        let kind = modes.contains(was) ? was : modes[0]
+        let kinds = fallingKinds
+        guard let first = kinds.first else {
+            removeFlake(i)
+            airborne[was.rawValue] -= 1
+            return
+        }
+        let kind = kinds.contains(was) ? was : first
         if !holding && random.range(0, Float(airborne[kind.rawValue])) < Float(targets[kind.rawValue]) {
             flakes[i] = makeFlake(kind: kind, y: height + random.range(4, 40))
             airborne[was.rawValue] -= 1
@@ -2527,13 +2556,14 @@ final class SnowSimulation {
 
     /// Of the kinds falling, one picked in proportion to how many of each should be.
     private func pickKind() -> Mode {
-        guard modes.count > 1, targetFlakes > 0 else { return modes[0] }
+        let kinds = fallingKinds
+        guard kinds.count > 1, targetFlakes > 0 else { return kinds.first ?? .snow }
         var pick = random.next() * Float(targetFlakes)
-        for mode in modes {
+        for mode in kinds {
             pick -= Float(targets[mode.rawValue])
             if pick < 0 { return mode }
         }
-        return modes[modes.count - 1]
+        return kinds[kinds.count - 1]
     }
 
     private func removeFlake(_ i: Int) {
@@ -2545,9 +2575,9 @@ final class SnowSimulation {
     /// the new rate from the first frame, and a heavier snowfall comes down the screen as a front. No new snow falls
     /// until a gust has carried off the last flake, then the snowfall starts again from the top.
     private func spawnFlakes() {
-        guard flakes.count < targetFlakes || modes.count > 1, !holding else { return }
+        guard flakes.count < targetFlakes || fallingKinds.count > 1, !holding else { return }
         let counts = kindCounts()
-        for mode in modes where counts[mode.rawValue] < targets[mode.rawValue] {
+        for mode in fallingKinds where counts[mode.rawValue] < targets[mode.rawValue] {
             for _ in counts[mode.rawValue]..<targets[mode.rawValue] {
                 flakes.append(makeFlake(kind: mode, y: height + random.range(0, height)))
             }
@@ -3139,6 +3169,56 @@ final class SnowSimulation {
         breeze() + gustSpeed() + slideWind
     }
 
+    /// The fog comes in and goes with its mode, already while the screen clears for it, and its air moves with the
+    /// wind, swept along by a gust.
+    private func drift(dt: Float) {
+        let wanted = intensity > 0 && (nextMode ?? modes).contains(.fog)
+        fog = wanted ? min(1, fog + dt / fogFade) : max(0, fog - dt / fogFade)
+        guard fog > 0 else { return }
+        fogWind = breeze() + slideWind + gustSpeed() * 0.3
+        if cursorWake() != nil { fogStirredAt = clock }
+        if windowFrames != fogWindows {
+            fogObstacles = windowFrames.flatMap { frame in
+                [frame, SIMD4(lowHalf: Self.motion(of: frame, among: fogWindows, dt: dt), highHalf: SIMD2(fogRadius(of: frame), 0))]
+            }
+            fogWindows = windowFrames
+        } else {
+            for i in stride(from: 1, to: fogObstacles.count, by: 2) { fogObstacles[i].lowHalf = .zero }
+        }
+        // The Dock is a shelf the fog lies on and flows around. It follows the Dock with a little lag, and when the
+        // Dock slides away it sinks out of the fog rather than vanishing from under it.
+        let dock = ledgeList.first(where: \.isDock)
+        let shelf = dock.map { SIMD4($0.origin.x, 0, $0.right, $0.origin.y) }
+        if let dock { fogDockRadius = dock.corner.radius }
+        let shelfWanted = shelf ?? SIMD4(fogDock.x, 0, fogDock.z, 0)
+        if fogDock.z <= fogDock.x, let shelf { fogDock = SIMD4(shelf.x, 0, shelf.z, 0) }
+        let ease = 1 - exp(-dt / 0.12)
+        let before = fogDock.w
+        fogDock += (shelfWanted - fogDock) * ease
+        fogDockMotion = SIMD2(0, (fogDock.w - before) / max(dt, 1.0 / 240))
+    }
+
+    /// How round a window's corners are: as its snow ledge knows, or a usual window's where none lies on it.
+    private func fogRadius(of frame: SIMD4<Float>) -> Float {
+        let ledge = ledgeList.first { abs($0.origin.x - frame.x) < 1.5 && abs($0.origin.y - frame.w) < 1.5 && abs($0.right - frame.z) < 1.5 }
+        return ledge.map { max($0.corner.radius, 4) } ?? 12
+    }
+
+    /// How fast a window moved since the last frame, matched to the window of its size nearest to where it was.
+    private static func motion(of frame: SIMD4<Float>, among before: [SIMD4<Float>], dt: Float) -> SIMD2<Float> {
+        let size = frame.highHalf - frame.lowHalf
+        var nearest: SIMD2<Float>?
+        for old in before where simd_reduce_max(simd_abs(size - (old.highHalf - old.lowHalf))) < 1 {
+            let shift = frame.lowHalf - old.lowHalf
+            if simd_length(shift) < 400, nearest.map({ simd_length(shift) < simd_length($0) }) ?? true { nearest = shift }
+        }
+        guard let shift = nearest, simd_length_squared(shift) > 0.25 else { return .zero }
+        var velocity = shift / max(dt, 1.0 / 240)
+        let speed = simd_length(velocity)
+        if speed > 1500 { velocity *= 1500 / speed }
+        return velocity
+    }
+
     private func breeze() -> Float {
         let t = clock
         return Float(10 * sin(t * 0.07) + 6 * sin(t * 0.19 + 1.7) + 3 * sin(t * 0.43 + 4.1))
@@ -3186,7 +3266,7 @@ final class SnowSimulation {
             nextMode = modes
             return
         }
-        if Set(self.modes).isSubset(of: modes) {
+        if Set(fallingKinds).isSubset(of: Self.falling(modes)) {
             self.modes = modes
             return
         }
@@ -3590,8 +3670,9 @@ final class SnowSimulation {
     private func settle(dt: Float) {
         // Melting nearly keeps pace with the snowfall, so heavier snowfall builds drifts only a little higher, and the
         // far sparser leaves wither as slowly.
-        let heaping = modes.filter { $0 != .rain }.reduce(Float(0)) { $0 + share(of: $1) } / Float(modes.count)
-        let falling = Self.flakesPerMegapoint(intensity) * density * (modes == [.rain] ? 1 : heaping)
+        let kinds = fallingKinds
+        let heaping = kinds.filter { $0 != .rain }.reduce(Float(0)) { $0 + share(of: $1) } / Float(max(kinds.count, 1))
+        let falling = Self.flakesPerMegapoint(intensity) * density * (kinds == [.rain] ? 1 : heaping)
         let meltPace = falling > 0 ? pow(falling / thawBalance, thawExponent) : 1
         for ledge in ledgeList { ledge.outside = (outside(of: ledge, left: true), outside(of: ledge, left: false)) }
         for layer in layers {
@@ -3621,7 +3702,8 @@ final class SnowSimulation {
     private func updateTarget() {
         let falling = snowfallHeld ? 0 : Self.flakesPerMegapoint(intensity) * density * width * height / 1_000_000
         targets = targets.map { _ in 0 }
-        for mode in modes { targets[mode.rawValue] = Int(falling * share(of: mode) / Float(modes.count)) }
+        let kinds = fallingKinds
+        for mode in kinds { targets[mode.rawValue] = Int(falling * share(of: mode) / Float(kinds.count)) }
         targetFlakes = targets.reduce(0, +)
     }
 

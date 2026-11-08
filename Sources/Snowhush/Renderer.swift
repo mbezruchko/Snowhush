@@ -26,6 +26,47 @@ struct Uniforms {
     var shake = SIMD4<Float>(0, 0, 0, 0)
     /// The pumpkins' candles: where each burns, how far its light reaches and how bright it is.
     var pumpkins = (SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0))
+    /// How thick the fog shows.
+    var fog: Float = 0
+}
+
+/// What the fog's air is told each step. The wider fields come first so that Swift and Metal lay it out alike.
+struct FogUniforms {
+    /// The Dock's shelf, left, bottom, right, top, which the air flows around.
+    var dock: SIMD4<Float>
+    /// The air's extent in points, and in cells.
+    var extent: SIMD2<Float>
+    var cells: SIMD2<Float>
+    /// Where the cursor stirs the air and how fast it moves.
+    var cursor: SIMD2<Float>
+    var stir: SIMD2<Float>
+    /// How fast the Dock's shelf moves.
+    var dockMotion: SIMD2<Float>
+    /// How many points a cell of air is across, and a pixel of the shaded fog.
+    var cell: Float
+    var shadeCell: Float
+    var dt: Float
+    var time: Float
+    var wind: Float
+    /// How much fog, from 0 to 1.
+    var level: Float
+    var windows: Float
+    /// One on the step a set of the detail's coordinates starts over, and how much the second set shows.
+    var resetA: Float
+    var resetB: Float
+    var phase: Float
+    /// One on the first step, when the air is made from nothing.
+    var fill: Float
+    /// How many points a tile of the haze is across, and how many tiles go across the screen.
+    var tile: Float
+    var tileColumns: Float
+    /// How round the Dock's corners are.
+    var dockRadius: Float
+    var tileRows: Float
+    /// How much fog the screen should hold in all: the resting layer's, summed over the cells.
+    var targetMass: Float
+
+    static let none = FogUniforms(dock: .zero, extent: .zero, cells: .zero, cursor: .zero, stir: .zero, dockMotion: .zero, cell: 1, shadeCell: 1, dt: 0, time: 0, wind: 0, level: 0, windows: 0, resetA: 0, resetB: 0, phase: 0, fill: 0, tile: 1, tileColumns: 1, dockRadius: 0, tileRows: 1, targetMass: 1)
 }
 
 struct PumpkinUniforms {
@@ -77,6 +118,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let fieldPipeline: MTLRenderPipelineState
     private let glassPipeline: MTLRenderPipelineState
     private var field: MTLTexture?
+    /// The fog's air, worked out on a coarse grid of cells, and the fog shaded from it at half the frame's points.
+    private var fogAir: FogAir?
+    private let fogKernels: FogKernels
+    private let hazePipeline: MTLRenderPipelineState
+    private var fogTime: Float = 0
+    private var fogDt: Float = 1.0 / 60
+    private static let fogCell: Float = 4
+    private static let fogShadeCell: Float = 2
+    private static let fogTile: Float = 64
+    private static let fogWindows = 32
+    private static let fogPressureSteps = 8
+    /// How long a set of the detail's coordinates is carried along before it starts over, in seconds.
+    private static let fogDetailPeriod: Float = 9
     /// The pumpkin's shell and its face, drawn the first time it is needed.
     private var pumpkinPictures: (shell: MTLTexture, face: MTLTexture)?
     /// Each caption's sign, drawn the first time a ghost holds it up, and its size in points.
@@ -132,6 +186,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         adding.sourceAlphaBlendFactor = .one
         adding.destinationAlphaBlendFactor = .one
         self.fieldPipeline = try device.makeRenderPipelineState(descriptor: field)
+        self.fogKernels = try FogKernels(device: device, library: library)
+        self.hazePipeline = try pipeline("hazeVertex", "hazeFragment")
         super.init()
     }
 
@@ -202,6 +258,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let now = CACurrentMediaTime()
         let dt = lastTime > 0 ? Float(min(now - lastTime, 0.05)) : 1.0 / 60
         lastTime = now
+        fogDt = dt
 
         ambient = sceneLight(now)
         if let update = windowSurfaces(now) {
@@ -231,8 +288,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let pace = maxFrameRate ? interactiveFrameRate : lanternMoved ? max(frameRate, min(60, fastest)) : frameRate
         if view.preferredFramesPerSecond != pace { view.preferredFramesPerSecond = pace }
         idleFrames = changed || lanternMoved ? 0 : idleFrames + 1
-        // A still pile only needs a slow refresh for its glints.
-        guard changed || lanternMoved || ((simulation.hasSnow || !simulation.pumpkins.isEmpty) && idleFrames % 2 == 0) else { return }
+        // A still pile only needs a slow refresh for its glints; the fog's air moves every frame.
+        guard changed || lanternMoved || simulation.fog > 0 || ((simulation.hasSnow || !simulation.pumpkins.isEmpty) && idleFrames % 2 == 0) else { return }
 
         semaphore.wait()
         guard let pass = view.currentRenderPassDescriptor,
@@ -292,7 +349,19 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         let glass = sprites > 0 && simulation.hasGlassDrops ? encodeField(sprites: spriteBuffer, count: sprites, into: commandBuffer, matching: pass, uniforms: uniforms) : nil
         if !simulation.hasGlassDrops { field = nil }
+        let haze = simulation.fogShown > 0 ? encodeFog(into: commandBuffer, dt: fogDt) : nil
+        if simulation.fog <= 0 { fogAir = nil }
+        uniforms.fog = simulation.fogShown
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        if let haze, let air = fogAir {
+            encoder.setRenderPipelineState(hazePipeline)
+            encoder.setFragmentTexture(haze, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: uniformsLength, index: 1)
+            var f = air.uniforms ?? FogUniforms.none
+            encoder.setVertexBytes(&f, length: MemoryLayout<FogUniforms>.stride, index: 2)
+            encoder.setVertexBuffer(air.tiles, offset: 0, index: 3)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: air.tileCount)
+        }
         drawPumpkins(pumpkins, with: encoder, uniforms: uniforms)
         drawPiles(piles.filter { !$0.isDock }, with: encoder, uniforms: uniforms, heights: heightBuffer)
         drawSigns(simulation.signs, with: encoder, uniforms: uniforms)
@@ -340,7 +409,124 @@ final class Renderer: NSObject, MTKViewDelegate {
         return field
     }
 
+    /// Moves the fog's air on a step and shades the fog from it, for the haze to be stretched from.
+    private func encodeFog(into commandBuffer: MTLCommandBuffer, dt: Float) -> MTLTexture? {
+        let columns = Int((simulation.width / Self.fogCell).rounded(.up))
+        let rows = Int((simulation.height / Self.fogCell).rounded(.up))
+        let shadeWidth = Int((simulation.width / Self.fogShadeCell).rounded(.up))
+        let shadeHeight = Int((simulation.height / Self.fogShadeCell).rounded(.up))
+        let extent = SIMD2(Float(columns), Float(rows)) * Self.fogCell
+        let tileColumns = Int((extent.x / Self.fogTile).rounded(.up))
+        let tileRows = Int((extent.y / Self.fogTile).rounded(.up))
+        guard columns > 1, rows > 1 else { return nil }
+        if fogAir?.columns != columns || fogAir?.rows != rows {
+            fogAir = FogAir(device: device, columns: columns, rows: rows, shade: (shadeWidth, shadeHeight), tiles: tileColumns * tileRows)
+        }
+        guard let air = fogAir else { return nil }
+        // The largest windows shape the flow; small ones the air passes over.
+        let obstacles = simulation.fogObstacles
+        var pairs: [(frame: SIMD4<Float>, motion: SIMD4<Float>)] = stride(from: 0, to: obstacles.count, by: 2).map { (obstacles[$0], obstacles[$0 + 1]) }
+        func area(_ frame: SIMD4<Float>) -> Float { (frame.z - frame.x) * (frame.w - frame.y) }
+        pairs.sort { area($0.frame) > area($1.frame) }
+        var windows: [SIMD4<Float>] = pairs.prefix(Self.fogWindows).flatMap { [$0.frame, $0.motion] }
+        let count = windows.count / 2
+        if windows.isEmpty { windows = [SIMD4<Float>.zero, SIMD4<Float>.zero] }
+        let stir = simulation.fogStir
+        let period = Self.fogDetailPeriod
+        let before = fogTime
+        fogTime += dt
+        let cycleA = (before / period).rounded(.down) != (fogTime / period).rounded(.down)
+        let cycleB = ((before + period / 2) / period).rounded(.down) != ((fogTime + period / 2) / period).rounded(.down)
+        let along = (fogTime / period).truncatingRemainder(dividingBy: 1)
+        var f = FogUniforms(
+            dock: simulation.fogDock,
+            extent: SIMD2(Float(columns), Float(rows)) * Self.fogCell,
+            cells: SIMD2(Float(columns), Float(rows)),
+            cursor: stir?.center ?? SIMD2(-10_000, -10_000),
+            stir: stir?.velocity ?? .zero,
+            dockMotion: simulation.fogDockMotion,
+            cell: Self.fogCell,
+            shadeCell: Self.fogShadeCell,
+            dt: dt,
+            time: fogTime,
+            wind: simulation.fogWind,
+            level: simulation.intensity,
+            windows: Float(count),
+            resetA: cycleA || air.fresh ? 1 : 0,
+            resetB: cycleB || air.fresh ? 1 : 0,
+            phase: abs(2 * along - 1),
+            fill: air.fresh ? 1 : 0,
+            tile: Self.fogTile,
+            tileColumns: Float(tileColumns),
+            dockRadius: simulation.fogDockRadius,
+            tileRows: Float(tileRows),
+            targetMass: Self.fogRestMass(columns: columns, rows: rows, level: simulation.intensity)
+        )
+        air.fresh = false
+        air.uniforms = f
+        let length = MemoryLayout<FogUniforms>.stride
+        let windowsLength = windows.count * MemoryLayout<SIMD4<Float>>.stride
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return nil }
+        encoder.setBytes(&f, length: length, index: 0)
+        encoder.setBytes(&windows, length: windowsLength, index: 1)
+
+        encoder.setTexture(air.velocity[0], index: 0)
+        encoder.setTexture(air.velocity[1], index: 1)
+        encoder.setTexture(air.density[0], index: 2)
+        fogKernels.dispatch(fogKernels.advect, with: encoder, width: columns, height: rows)
+
+        encoder.setTexture(air.velocity[1], index: 0)
+        encoder.setTexture(air.divergence, index: 1)
+        fogKernels.dispatch(fogKernels.divergence, with: encoder, width: columns, height: rows)
+
+        var pressure = 0
+        encoder.setTexture(air.divergence, index: 2)
+        for _ in 0..<Self.fogPressureSteps {
+            encoder.setTexture(air.pressure[pressure], index: 0)
+            encoder.setTexture(air.pressure[1 - pressure], index: 1)
+            fogKernels.dispatch(fogKernels.pressure, with: encoder, width: columns, height: rows)
+            pressure = 1 - pressure
+        }
+
+        encoder.setTexture(air.velocity[1], index: 0)
+        encoder.setTexture(air.pressure[pressure], index: 1)
+        encoder.setTexture(air.velocity[0], index: 2)
+        encoder.setTexture(air.density[0], index: 3)
+        encoder.setTexture(air.density[1], index: 4)
+        encoder.setTexture(air.coords[0], index: 5)
+        encoder.setTexture(air.coords[1], index: 6)
+        encoder.setBuffer(air.budget, offset: 0, index: 4)
+        fogKernels.dispatch(fogKernels.carry, with: encoder, width: columns, height: rows)
+        air.density.swapAt(0, 1)
+        air.coords.swapAt(0, 1)
+
+        encoder.setTexture(air.density[0], index: 0)
+        encoder.setBuffer(air.tiles, offset: 0, index: 2)
+        encoder.setBuffer(air.sums, offset: 0, index: 3)
+        fogKernels.dispatch(fogKernels.tiles, with: encoder, width: tileColumns, height: tileRows)
+        fogKernels.dispatch(fogKernels.budget, with: encoder, width: 1, height: 1)
+
+        encoder.setTexture(air.density[0], index: 0)
+        encoder.setTexture(air.coords[0], index: 1)
+        encoder.setTexture(air.shade, index: 2)
+        fogKernels.dispatch(fogKernels.shade, with: encoder, width: air.shade.width, height: air.shade.height)
+        encoder.endEncoding()
+        return air.shade
+    }
+
+    /// How much fog the resting layer holds, summed over the cells: what `fogRest` in the shader comes to.
+    private static func fogRestMass(columns: Int, rows: Int, level: Float) -> Float {
+        let reach = 15 + 30 * level
+        var column: Float = 0
+        for row in 0..<rows {
+            let y = (Float(row) + 0.5) * fogCell
+            column += exp(-max(y - 8, 0) / reach)
+        }
+        return column * Float(columns) * (0.7 + 0.3 * level)
+    }
+
     /// Draws the Dock's snow into its own strip below the Dock, and clears the strip once after the snow is gone.
+
     private func encodeDock(_ piles: [PileLayer], into commandBuffer: MTLCommandBuffer, uniforms: Uniforms, heights: MTLBuffer) {
         guard let dockOverlay, !piles.isEmpty || dockDrawn else { return }
         let top = piles.map { CGFloat($0.origin.y + $0.top + 2) }.max()
@@ -463,5 +649,93 @@ final class Renderer: NSObject, MTKViewDelegate {
         (0..<framesInFlight).compactMap { _ in
             device.makeBuffer(length: length, options: [.storageModeShared, .cpuCacheModeWriteCombined])
         }
+    }
+}
+
+/// The fog's compute kernels: one step of its air, and the fog shaded from it.
+private struct FogKernels {
+    let advect: MTLComputePipelineState
+    let divergence: MTLComputePipelineState
+    let pressure: MTLComputePipelineState
+    let carry: MTLComputePipelineState
+    let tiles: MTLComputePipelineState
+    let budget: MTLComputePipelineState
+    let shade: MTLComputePipelineState
+
+    init(device: MTLDevice, library: MTLLibrary) throws {
+        func kernel(_ name: String) throws -> MTLComputePipelineState {
+            guard let function = library.makeFunction(name: name) else { throw RendererError.unavailable }
+            return try device.makeComputePipelineState(function: function)
+        }
+        advect = try kernel("fogAdvect")
+        divergence = try kernel("fogDivergence")
+        pressure = try kernel("fogPressure")
+        carry = try kernel("fogCarry")
+        tiles = try kernel("fogTiles")
+        budget = try kernel("fogBudget")
+        shade = try kernel("fogShade")
+    }
+
+    func dispatch(_ pipeline: MTLComputePipelineState, with encoder: MTLComputeCommandEncoder, width: Int, height: Int) {
+        let w = pipeline.threadExecutionWidth
+        let h = max(1, pipeline.maxTotalThreadsPerThreadgroup / w)
+        encoder.setComputePipelineState(pipeline)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: (width + w - 1) / w, height: (height + h - 1) / h, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1)
+        )
+    }
+}
+
+/// The fog's air on its grid: velocity and pressure, the fog's density and the coordinates its detail is drawn
+/// with, each in two textures that take turns.
+private final class FogAir {
+    let columns: Int
+    let rows: Int
+    var velocity: [MTLTexture]
+    var pressure: [MTLTexture]
+    let divergence: MTLTexture
+    var density: [MTLTexture]
+    var coords: [MTLTexture]
+    let shade: MTLTexture
+    /// One for each tile of the screen that holds fog this step, for the haze to be drawn over those alone.
+    let tiles: MTLBuffer
+    let tileCount: Int
+    /// How much fog each tile holds, and all of them together.
+    let sums: MTLBuffer
+    let budget: MTLBuffer
+    /// What the air was told on its last step, for the haze to be drawn by.
+    var uniforms: FogUniforms?
+    /// Still to be filled on its first step.
+    var fresh = true
+
+    init?(device: MTLDevice, columns: Int, rows: Int, shade: (width: Int, height: Int), tiles: Int) {
+        func texture(_ format: MTLPixelFormat, _ width: Int, _ height: Int) -> MTLTexture? {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+            descriptor.usage = [.shaderRead, .shaderWrite]
+            descriptor.storageMode = .private
+            return device.makeTexture(descriptor: descriptor)
+        }
+        guard let v0 = texture(.rg16Float, columns, rows), let v1 = texture(.rg16Float, columns, rows),
+              let p0 = texture(.r16Float, columns, rows), let p1 = texture(.r16Float, columns, rows),
+              let divergence = texture(.r16Float, columns, rows),
+              let d0 = texture(.r16Float, columns, rows), let d1 = texture(.r16Float, columns, rows),
+              let c0 = texture(.rgba16Float, columns, rows), let c1 = texture(.rgba16Float, columns, rows),
+              let shaded = texture(.r16Float, shade.width, shade.height),
+              let flags = device.makeBuffer(length: max(1, tiles) * MemoryLayout<UInt32>.stride, options: .storageModePrivate),
+              let sums = device.makeBuffer(length: max(1, tiles) * MemoryLayout<Float>.stride, options: .storageModePrivate),
+              let budget = device.makeBuffer(length: 16, options: .storageModePrivate) else { return nil }
+        self.columns = columns
+        self.rows = rows
+        velocity = [v0, v1]
+        pressure = [p0, p1]
+        self.divergence = divergence
+        density = [d0, d1]
+        coords = [c0, c1]
+        self.shade = shaded
+        self.tiles = flags
+        self.tileCount = tiles
+        self.sums = sums
+        self.budget = budget
     }
 }
