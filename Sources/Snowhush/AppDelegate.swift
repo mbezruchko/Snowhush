@@ -199,6 +199,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         opacitySliderItem.view = opacitySlider
         opacitySliderItem.isHidden = true
         menu.addItem(opacitySliderItem)
+        accumulateItem = menu.addItem(withTitle: tr("accumulate"), action: nil, keyEquivalent: "")
+        accumulateItem.view = accumulateRow
+        accumulateRow.toggled = { [unowned self] in
+            accumulateRow.open.toggle()
+            surfacesItem.isHidden = !accumulateRow.open
+            if !accumulateRow.open { accumulateRow.fit(accumulateItem.title, least: surfacePicker.frame.width) }
+        }
+        surfacesItem = NSMenuItem()
+        surfacesItem.view = surfacePicker
+        surfacesItem.isHidden = true
+        surfacePicker.toggled = { [unowned self] surface in toggle(surface) }
+        menu.addItem(surfacesItem)
         windItem = menu.addItem(withTitle: tr("wind"), action: nil, keyEquivalent: "")
         windItem.view = windRow
         windRow.summaryWhileOpen = true
@@ -229,18 +241,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         windReset.fit(windResetItem.title)
         windResetItem.view = windReset
         windResetItem.isHidden = true
-        accumulateItem = menu.addItem(withTitle: tr("accumulate"), action: nil, keyEquivalent: "")
-        accumulateItem.view = accumulateRow
-        accumulateRow.toggled = { [unowned self] in
-            accumulateRow.open.toggle()
-            surfacesItem.isHidden = !accumulateRow.open
-            if !accumulateRow.open { accumulateRow.fit(accumulateItem.title, least: surfacePicker.frame.width) }
-        }
-        surfacesItem = NSMenuItem()
-        surfacesItem.view = surfacePicker
-        surfacesItem.isHidden = true
-        surfacePicker.toggled = { [unowned self] surface in toggle(surface) }
-        menu.addItem(surfacesItem)
         let modes = NSMenu()
         modes.autoenablesItems = false
         mixedItem = toggle(tr("mixed"), #selector(toggleMixed), to: modes)
@@ -383,14 +383,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         fullScreenItem.isEnabled = !behindWindows
         screenshotsItem.state = Preferences.showInScreenshots ? .on : .off
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        if menu === statusItem.menu { windPad.showing = true }
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        if menu === statusItem.menu { windPad.showing = false }
     }
 
     /// Lets the wind wander on its own, or has it blow as set.
@@ -560,9 +552,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         refreshHalloween()
     }
 
-    /// The snowball fight's name shimmers while the menu is open, and only then.
+    /// While the menu is open, and only then, the wind pad follows a wandering wind and the snowball fight's name
+    /// shimmers.
     func menuWillOpen(_ menu: NSMenu) {
-        guard menu === statusItem.menu, let item = fightItem, shimmerTimer == nil else { return }
+        guard menu === statusItem.menu else { return }
+        windPad.showing = true
+        guard let item = fightItem, shimmerTimer == nil else { return }
         let start = CACurrentMediaTime()
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { _ in
             item.attributedTitle = Shimmer.title(tr("fight"), phase: CGFloat((CACurrentMediaTime() - start) / 2.5))
@@ -573,6 +568,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
 
     func menuDidClose(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
+        windPad.showing = false
         shimmerTimer?.invalidate()
         shimmerTimer = nil
     }
