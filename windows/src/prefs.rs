@@ -11,6 +11,7 @@ use windows::core::{BOOL, PCWSTR, w};
 use snowhush_core::halloween::Choice;
 use snowhush_core::modes::{self, Picked};
 use snowhush_core::simulation::Mode;
+use snowhush_core::wind::Wind;
 
 const KEY: PCWSTR = w!("Software\\Snowhush");
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -52,6 +53,10 @@ pub struct Settings {
     pub max_performance: bool,
     /// How opaque what falls is drawn, in percent: 10 to 100 in steps of 5.
     pub opacity: u32,
+    /// The wind set from the menu, over the breeze.
+    pub wind: Wind,
+    /// The wind wanders on its own instead of blowing as set.
+    pub wind_random: bool,
 }
 
 impl Settings {
@@ -103,6 +108,8 @@ impl Settings {
             new_year: Choice { on: read(w!("newYearOn")).is_some_and(|v| v != 0), skipped: read(w!("newYearSkipped")).unwrap_or(0) },
             max_performance: read(w!("performance")).is_some_and(|v| v == 1),
             opacity: read(w!("fallingOpacity")).map_or(100, |v| v.clamp(10, 100)),
+            wind: Wind::new(read(w!("wind")).unwrap_or(0), read(w!("windDirection")).unwrap_or(Wind::CALM.direction)),
+            wind_random: read(w!("windRandom")).is_some_and(|v| v != 0),
             picked: Picked::load(read(w!("mode")), read(w!("autumn")), read(w!("mixed")), [read(w!("mix0")), read(w!("mix1"))]),
         }
     }
@@ -133,6 +140,9 @@ impl Settings {
         write(w!("autumn"), (self.picked.mode == Mode::Autumn) as u32);
         write(w!("performance"), self.max_performance as u32);
         write(w!("fallingOpacity"), self.opacity);
+        write(w!("wind"), self.wind.strength);
+        write(w!("windDirection"), self.wind.direction);
+        write(w!("windRandom"), self.wind_random as u32);
     }
 }
 
