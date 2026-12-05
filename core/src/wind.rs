@@ -1,8 +1,86 @@
-//! The wind left to wander from the menu, as the Mac's `Wind.wandering` has it.
+//! The wind set from the menu, or left to wander, as the Mac's `Wind` has it.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use crate::geometry::V2;
+use crate::text::tr;
 
 const PERIOD: f64 = 45.0;
+
+/// The eight ways it can blow, clockwise from straight up, as arrows: a menu with no pad offers these.
+pub const ARROWS: [&str; 8] = ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"];
+/// The strengths a menu with no pad offers, in percent.
+pub const STOPS: [u32; 5] = [0, 25, 50, 75, 100];
+
+/// The wind set from the menu, which blows over the breeze, in whole numbers as Windows and Linux keep it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wind {
+    /// In percent, from 0, still, to 100, in steps of 5.
+    pub strength: u32,
+    /// Which way it blows, in degrees clockwise from straight up, below 360.
+    pub direction: u32,
+}
+
+impl Wind {
+    pub const CALM: Wind = Wind { strength: 0, direction: 90 };
+
+    pub fn new(strength: u32, direction: u32) -> Wind {
+        Wind { strength: (strength.min(100) + 2) / 5 * 5, direction: direction % 360 }
+    }
+
+    /// x to the right, y up, at most 1 long.
+    pub fn vector(self) -> V2 {
+        let angle = (self.direction as f32).to_radians();
+        V2::new(angle.sin(), angle.cos()) * (self.strength as f32 / 100.0)
+    }
+
+    /// The strength and an arrow the way it blows, or calm.
+    pub fn summary(self) -> String {
+        if self.strength == 0 {
+            return tr("calm").to_string();
+        }
+        format!("{}% {}", self.strength, ARROWS[((self.direction as f32 + 22.5) / 45.0) as usize % 8])
+    }
+
+    /// Which of the eight `ARROWS` it blows along, if any.
+    pub fn compass(self) -> Option<usize> {
+        (self.direction % 45 == 0).then_some(self.direction as usize / 45)
+    }
+
+    /// The wind a pad sets with its handle dragged to `at` from its middle, x to the right and y up, where full
+    /// strength reaches `reach` across and up and down: strength in steps of 5%, calm near the middle keeping
+    /// `direction`, and the direction caught on the eight compass points within a few degrees of one.
+    pub fn dragged(at: V2, reach: V2, direction: u32) -> Wind {
+        let share = (at.x.abs() / reach.x).max(at.y.abs() / reach.y).min(1.0);
+        let strength = (share * 20.0).round() as u32 * 5;
+        if strength < 10 {
+            return Wind::new(0, direction);
+        }
+        let degrees = at.x.atan2(at.y).to_degrees();
+        let compass = (degrees / 45.0).round() * 45.0;
+        let degrees = if (degrees - compass).abs() < 5.0 { compass } else { degrees.round() };
+        Wind::new(strength, (degrees as i32).rem_euclid(360) as u32)
+    }
+}
+
+/// Where a pad draws the handle for `wind` from its middle, x to the right and y up, in the units of `reach`: out
+/// along the wind's own way, as far as its strength goes where full strength reaches `reach` across and up and down.
+pub fn handle(wind: V2, reach: V2) -> V2 {
+    let strength = wind.length();
+    let share = (wind.x.abs() / reach.x).max(wind.y.abs() / reach.y);
+    if share > 0.0 { wind * (strength / share) } else { V2::ZERO }
+}
+
+/// The wind left to wander now: one seed for this launch and one clock, so it blows alike on every display and the
+/// menu shows it as it blows.
+pub fn wandering_now() -> V2 {
+    static LAUNCH: OnceLock<(Instant, u64)> = OnceLock::new();
+    let &(started, seed) = LAUNCH.get_or_init(|| (Instant::now(), RandomState::new().build_hasher().finish().max(1)));
+    wandering(started.elapsed().as_secs_f64(), seed)
+}
 
 /// The wind left to wander, x to the right and y up, at most 1 long: read off a clock every display shares, with one
 /// `seed` for them all, it blows alike on each. Every 45 seconds a new one eases in over the last, mostly sideways:
