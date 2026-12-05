@@ -1434,6 +1434,86 @@ fn picks_a_language_from_system_tags() {
 }
 
 #[test]
+fn the_wind_sets_which_way_the_snow_is_blown_clear() {
+    let mut simulation = SnowSimulation::new(1280.0, 800.0, 0.5);
+    for (x, way) in [(1.0, 1.0), (-1.0, -1.0), (0.4, 1.0), (-0.4, -1.0)] {
+        simulation.set_wind(V2::new(x, 0.0));
+        for _ in 0..20 {
+            run(&mut simulation, 7.0, AWAY);
+            assert_eq!(simulation.breeze_direction(), way);
+        }
+    }
+}
+
+#[test]
+fn an_updraft_holds_the_snow_back_and_a_downdraft_drives_it_down() {
+    let on_screen = |wind: V2| {
+        let mut simulation = SnowSimulation::new(1280.0, 800.0, 1.0);
+        simulation.set_wind(wind);
+        run(&mut simulation, 3.0, AWAY);
+        let mut sprites = vec![Sprite::default(); simulation.sprite_count()];
+        let count = simulation.write_sprites(&mut sprites);
+        assert_finite(&simulation);
+        sprites[..count].iter().filter(|sprite| sprite.position.y < 800.0).count()
+    };
+    let up = on_screen(V2::new(0.0, 1.0));
+    let still = on_screen(V2::ZERO);
+    let down = on_screen(V2::new(0.0, -1.0));
+    assert!(up * 2 < still && still * 2 < down, "on screen: up {up}, still {still}, down {down}");
+}
+
+#[test]
+fn the_wandering_wind_stays_in_bounds_eases_and_blows_both_ways() {
+    let seed = 0x5EED_1234_ABCD;
+    let mut previous = crate::wind::wandering(100_000.0, seed);
+    let (mut left, mut right, mut lull, mut gale) = (false, false, false, false);
+    for i in 1..72_000 {
+        let wind = crate::wind::wandering(100_000.0 + i as f64 * 0.05, seed);
+        assert!(wind.length() <= 1.0 + 1e-5);
+        assert!((wind - previous).length() < 0.02, "the wind jumped at step {i}");
+        previous = wind;
+        left |= wind.x < -0.3;
+        right |= wind.x > 0.3;
+        lull |= wind.length() < 0.15;
+        gale |= wind.length() > 0.6;
+    }
+    assert!(left && right && lull && gale, "left {left}, right {right}, lull {lull}, gale {gale}");
+    assert_eq!(crate::wind::wandering(5000.0, seed), crate::wind::wandering(5000.0, seed));
+}
+
+#[test]
+fn the_menus_wind_keeps_to_steps_points_the_way_and_follows_the_pad() {
+    use crate::wind::{Wind, handle};
+    assert_eq!(Wind::new(73, 450), Wind { strength: 75, direction: 90 });
+    assert_eq!(Wind::new(250, 0).strength, 100);
+    let close = |a: V2, b: V2| (a - b).length() < 1e-5;
+    assert!(close(Wind::new(50, 90).vector(), V2::new(0.5, 0.0)));
+    assert!(close(Wind::new(100, 180).vector(), V2::new(0.0, -1.0)));
+    assert_eq!(Wind::CALM.vector(), V2::ZERO);
+    assert_eq!(Wind::new(40, 270).summary(), "40% ←");
+    assert_eq!(Wind::new(100, 30).summary(), "100% ↗");
+    assert_eq!(Wind::new(50, 225).compass(), Some(5));
+    assert_eq!(Wind::new(50, 30).compass(), None);
+
+    // A pad twice as wide as it is tall.
+    let reach = V2::new(100.0, 50.0);
+    assert_eq!(Wind::dragged(V2::new(100.0, 0.0), reach, 0), Wind::new(100, 90));
+    assert_eq!(Wind::dragged(V2::new(0.0, -25.0), reach, 0), Wind::new(50, 180));
+    assert_eq!(Wind::dragged(V2::new(400.0, 3.0), reach, 0), Wind::new(100, 90), "caught on the compass point");
+    assert_eq!(Wind::dragged(V2::new(-50.0, 50.0), reach, 0).direction, 315);
+    assert_eq!(Wind::dragged(V2::new(4.0, 2.0), reach, 123), Wind::new(0, 123), "calm near the middle keeps its way");
+    // The handle goes back where it was dragged to, give or take the whole degree the way is kept in.
+    for at in [V2::new(80.0, 0.0), V2::new(0.0, -40.0), V2::new(-60.0, 30.0)] {
+        let wind = Wind::dragged(at, reach, 0);
+        let tip = handle(wind.vector(), reach);
+        assert!((tip - at).length() < 1.5, "{at:?} came back at {tip:?}");
+    }
+    assert_eq!(handle(V2::ZERO, reach), V2::ZERO);
+    let wandering = crate::wind::wandering_now();
+    assert!(wandering.length() <= 1.0 + 1e-5);
+}
+
+#[test]
 fn loads_saved_kinds() {
     use crate::modes::Picked;
     let unmixed = |mode, mix| Picked { mode, mixed: false, mix };

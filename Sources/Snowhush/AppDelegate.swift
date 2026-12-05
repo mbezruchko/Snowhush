@@ -19,6 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     private var opacityItem: NSMenuItem!
     private let opacityRow = MenuDisclosure()
     private var opacitySliderItem: NSMenuItem!
+    private var windItem: NSMenuItem!
+    private let windRow = MenuDisclosure()
+    private let windPad = MenuWindPad()
+    private var windPadItem: NSMenuItem!
+    private let windRandom = MenuSwitch()
+    private var windRandomItem: NSMenuItem!
+    private var windResetItem: NSMenuItem!
     private var accumulateItem: NSMenuItem!
     private let accumulateRow = MenuDisclosure()
     private var surfacesItem: NSMenuItem!
@@ -204,6 +211,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         surfacesItem.isHidden = true
         surfacePicker.toggled = { [unowned self] surface in toggle(surface) }
         menu.addItem(surfacesItem)
+        windItem = menu.addItem(withTitle: tr("wind"), action: nil, keyEquivalent: "")
+        windItem.view = windRow
+        windRow.summaryWhileOpen = true
+        windRow.toggled = { [unowned self] in
+            windRow.open.toggle()
+            windPadItem.isHidden = !windRow.open
+            windRandomItem.isHidden = !windRow.open
+            windResetItem.isHidden = !windRow.open
+        }
+        windPad.changed = { [unowned self] wind in
+            Preferences.wind = wind
+            for snow in screens { snow.simulation.wind = wind.vector }
+            windRow.summary = wind.summary
+            refreshWindReset()
+        }
+        windPad.stoppedWandering = { [unowned self] in wander(false) }
+        windPadItem = NSMenuItem()
+        windPadItem.view = windPad
+        windPadItem.isHidden = true
+        menu.addItem(windPadItem)
+        windRandomItem = menu.addItem(withTitle: tr("random"), action: nil, keyEquivalent: "")
+        windRandomItem.view = windRandom
+        windRandomItem.isHidden = true
+        windRandom.toggled = { [unowned self] in wander($0) }
+        windResetItem = menu.addItem(withTitle: tr("reset"), action: nil, keyEquivalent: "")
+        let windReset = MenuToggle(action: #selector(resetWind), target: self)
+        windReset.plain = true
+        windReset.fit(windResetItem.title)
+        windResetItem.view = windReset
+        windResetItem.isHidden = true
         let modes = NSMenu()
         modes.autoenablesItems = false
         mixedItem = toggle(tr("mixed"), #selector(toggleMixed), to: modes)
@@ -303,6 +340,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         opacitySlider.value = Preferences.fallingOpacity
         opacityRow.summary = MenuSlider.percent(Preferences.fallingOpacity)
         opacityRow.fit(opacityItem.title, least: 0)
+        if !Preferences.windRandom { windPad.wind = Preferences.wind }
+        windPad.wanders = Preferences.windRandom
+        windRandom.isOn = Preferences.windRandom
+        windRandom.fit(windRandomItem.title)
+        windRow.summary = Preferences.windRandom ? tr("random") : Preferences.wind.summary
+        windRow.fit(windItem.title, least: 0)
+        refreshWindReset()
         let modes = Mode.allCases.filter(Preferences.modes.contains)
         mixedItem.state = Preferences.mixed ? .on : .off
         for (item, mode) in modeItems { item.state = modes.contains(mode) ? .on : .off }
@@ -339,6 +383,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         fullScreenItem.isEnabled = !behindWindows
         screenshotsItem.state = Preferences.showInScreenshots ? .on : .off
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    /// Lets the wind wander on its own, or has it blow as set.
+    private func wander(_ on: Bool) {
+        Preferences.windRandom = on
+        windRandom.isOn = on
+        windPad.wanders = on
+        if !on { windPad.wind = Preferences.wind }
+        for snow in screens {
+            snow.simulation.windWanders = on
+            if !on { snow.simulation.wind = Preferences.wind.vector }
+        }
+        windRow.summary = on ? tr("random") : Preferences.wind.summary
+        refreshWindReset()
+    }
+
+    /// Back to the default: calm, set by hand.
+    @objc private func resetWind() {
+        Preferences.wind = .calm
+        wander(false)
+    }
+
+    /// Reset is there only while the wind is off its default.
+    private func refreshWindReset() {
+        windResetItem.isEnabled = Preferences.windRandom || Preferences.wind.strength > 0
+        windResetItem.view?.needsDisplay = true
     }
 
     private func select(intensity: Double) {
@@ -482,9 +552,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         refreshHalloween()
     }
 
-    /// The snowball fight's name shimmers while the menu is open, and only then.
+    /// While the menu is open, and only then, the wind pad follows a wandering wind and the snowball fight's name
+    /// shimmers.
     func menuWillOpen(_ menu: NSMenu) {
-        guard menu === statusItem.menu, let item = fightItem, shimmerTimer == nil else { return }
+        guard menu === statusItem.menu else { return }
+        windPad.showing = true
+        guard let item = fightItem, shimmerTimer == nil else { return }
         let start = CACurrentMediaTime()
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { _ in
             item.attributedTitle = Shimmer.title(tr("fight"), phase: CGFloat((CACurrentMediaTime() - start) / 2.5))
@@ -495,6 +568,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
 
     func menuDidClose(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
+        windPad.showing = false
         shimmerTimer?.invalidate()
         shimmerTimer = nil
     }

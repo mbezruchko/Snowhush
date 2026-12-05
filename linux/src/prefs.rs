@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use snowhush_core::halloween::Choice;
 use snowhush_core::modes::{self, Picked};
 use snowhush_core::simulation::Mode;
+use snowhush_core::wind::Wind;
 
 #[derive(Clone, Copy)]
 pub struct Settings {
@@ -40,6 +41,10 @@ pub struct Settings {
     pub picture_level: u32,
     /// Snowballs thrown, counted to three: until then the round tells how to throw.
     pub fight_throws: u32,
+    /// The wind set from the menu, over the breeze.
+    pub wind: Wind,
+    /// The wind wanders on its own instead of blowing as set.
+    pub wind_random: bool,
 }
 
 impl Settings {
@@ -87,6 +92,8 @@ impl Settings {
             depth: read("wallpaperDepth").is_none_or(|v| v != 0),
             picture_level: read("pictureLevel").map_or(0, |v| v.min(2000)),
             fight_throws: read("fightThrows").map_or(0, |v| v.min(3)),
+            wind: Wind::new(read("wind").unwrap_or(0), read("windDirection").unwrap_or(Wind::CALM.direction)),
+            wind_random: read("windRandom").is_some_and(|v| v != 0),
             picked: Picked::load(read("mode"), read("autumn"), read("mixed"), [read("mix0"), read("mix1")]),
         };
         if stamped.is_none() {
@@ -102,7 +109,7 @@ impl Settings {
             .ok()
             .and_then(|text| text.lines().find_map(|line| line.strip_prefix("fightThrows=").and_then(|v| v.trim().parse::<u32>().ok())));
         let text = format!(
-            "intensity={}\nsettleGround={}\nsettlePanel={}\nmeltSnow={}\nsnowOnWindows={}\nbehindWindows={}\nshowOverFullScreen={}\nshowInScreenshots={}\ninstalledAt={}\nhalloweenOn={}\nhalloweenSkipped={}\nnewYearOn={}\nnewYearSkipped={}\nmode={}\nmixed={}\nmix0={}\nmix1={}\nautumn={}\nperformance={}\nfallingOpacity={}\nsettleWallpaper={}\nwallpaperDepth={}\npictureLevel={}\nfightThrows={}\n",
+            "intensity={}\nsettleGround={}\nsettlePanel={}\nmeltSnow={}\nsnowOnWindows={}\nbehindWindows={}\nshowOverFullScreen={}\nshowInScreenshots={}\ninstalledAt={}\nhalloweenOn={}\nhalloweenSkipped={}\nnewYearOn={}\nnewYearSkipped={}\nmode={}\nmixed={}\nmix0={}\nmix1={}\nautumn={}\nperformance={}\nfallingOpacity={}\nsettleWallpaper={}\nwallpaperDepth={}\npictureLevel={}\nfightThrows={}\nwind={}\nwindDirection={}\nwindRandom={}\n",
             self.intensity,
             self.ground as u32,
             self.panel as u32,
@@ -126,7 +133,10 @@ impl Settings {
             self.wallpaper as u32,
             self.depth as u32,
             self.picture_level,
-            self.fight_throws.max(thrown.unwrap_or(0)).min(3)
+            self.fight_throws.max(thrown.unwrap_or(0)).min(3),
+            self.wind.strength,
+            self.wind.direction,
+            self.wind_random as u32
         );
         let _ = std::fs::create_dir_all(&folder);
         let _ = write_whole(&folder.join("settings"), text.as_bytes());

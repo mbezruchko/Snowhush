@@ -51,6 +51,9 @@ enum Preferences {
     private static let autumnKey = "autumn"
     private static let performanceKey = "performance"
     private static let fallingOpacityKey = "fallingOpacity"
+    private static let windKey = "wind"
+    private static let windDirectionKey = "windDirection"
+    private static let windRandomKey = "windRandom"
 
     static func registerDefaults() {
         let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -80,6 +83,8 @@ enum Preferences {
             autumnKey: false,
             mixedKey: false,
             fallingOpacityKey: 1.0,
+            windDirectionKey: Wind.calm.direction,
+            windRandomKey: false,
         ])
         if defaults.object(forKey: accumulateKey) != nil {
             if !defaults.bool(forKey: accumulateKey) {
@@ -219,6 +224,20 @@ enum Preferences {
     static var pictureLevel: Float {
         get { defaults.float(forKey: pictureLevelKey) }
         set { defaults.set(newValue, forKey: pictureLevelKey) }
+    }
+
+    static var wind: Wind {
+        get { Wind(strength: defaults.double(forKey: windKey), direction: defaults.double(forKey: windDirectionKey)) }
+        set {
+            defaults.set(newValue.strength, forKey: windKey)
+            defaults.set(newValue.direction, forKey: windDirectionKey)
+        }
+    }
+
+    /// The wind wanders on its own instead of blowing as set.
+    static var windRandom: Bool {
+        get { defaults.bool(forKey: windRandomKey) }
+        set { defaults.set(newValue, forKey: windRandomKey) }
     }
 
     /// Drawn at the display's highest rate all the time, instead of only while something is pushed around.
