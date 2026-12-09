@@ -1,4 +1,4 @@
-//! The New Year: a decorated fir stands in the snow with presents under it from December 20 until dawn on January 8,
+//! The New Year: a decorated fir stands in the snow with presents under it from December 1 until dawn on January 8,
 //! and any other day it is turned on from the menu. Fireworks go up through the season, more and more toward midnight,
 //! when the garland counts down the last ten seconds. The Mac app has the same in Swift.
 
@@ -27,7 +27,7 @@ pub struct LocalTime {
 
 /// Whether it is the season, wanted or not.
 pub fn is_season(month: u32, day: u32, hour: u32) -> bool {
-    month == 12 && day >= 20 || month == 1 && (day < 8 || day == 8 && hour < 6) || previewed()
+    month == 12 || month == 1 && (day < 8 || day == 8 && hour < 6) || previewed()
 }
 
 /// The year the season began in, its days in January belonging to the December before, and whether it is the season.

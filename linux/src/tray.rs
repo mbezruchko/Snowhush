@@ -8,6 +8,7 @@ use snowhush_core::halloween::Today;
 use snowhush_core::new_year::{self, Holiday};
 use snowhush_core::simulation::Mode;
 use snowhush_core::text::{self, tr};
+use snowhush_core::wind::{self, Wind};
 
 use crate::log;
 use crate::prefs::{self, Settings};
@@ -274,6 +275,66 @@ impl ksni::Tray for Tray {
             }
             .into(),
         ];
+        // The panel's menu can't hold the Mac's pad either: Wind offers its strengths and eight ways, none chosen while
+        // the wind wanders; choosing one has it blow as set again.
+        let (blowing, set) = (settings.wind, !settings.wind_random);
+        let set_wind = |change: fn(Wind, u32) -> Wind| {
+            move |tray: &mut Tray, index: usize| {
+                tray.change(|settings| {
+                    settings.wind = change(settings.wind, index as u32);
+                    settings.wind_random = false;
+                    Command::Wind { wind: settings.wind, random: false }
+                })
+            }
+        };
+        let winds = vec![
+            RadioGroup {
+                selected: if set { wind::STOPS.iter().position(|&stop| stop == blowing.strength).unwrap_or(usize::MAX) } else { usize::MAX },
+                select: Box::new(set_wind(|wind, index| Wind::new(wind::STOPS.get(index as usize).copied().unwrap_or(0), wind.direction))),
+                options: wind::STOPS
+                    .iter()
+                    .map(|&stop| RadioItem { label: if stop == 0 { tr("calm").into() } else { format!("{stop}%") }, ..Default::default() })
+                    .collect(),
+            }
+            .into(),
+            MenuItem::Separator,
+            RadioGroup {
+                selected: if set && blowing.strength > 0 { blowing.compass().unwrap_or(usize::MAX) } else { usize::MAX },
+                select: Box::new(set_wind(|wind, index| Wind::new(wind.strength, index * 45))),
+                options: wind::ARROWS
+                    .iter()
+                    .map(|&arrow| RadioItem { label: arrow.into(), enabled: set && blowing.strength > 0, ..Default::default() })
+                    .collect(),
+            }
+            .into(),
+            MenuItem::Separator,
+            CheckmarkItem {
+                label: tr("random").into(),
+                checked: settings.wind_random,
+                activate: Box::new(|tray: &mut Tray| {
+                    tray.change(|settings| {
+                        settings.wind_random = !settings.wind_random;
+                        Command::Wind { wind: settings.wind, random: settings.wind_random }
+                    })
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: tr("reset").into(),
+                // Only while the wind is off its default: calm, set by hand.
+                enabled: settings.wind_random || blowing.strength > 0,
+                activate: Box::new(|tray: &mut Tray| {
+                    tray.change(|settings| {
+                        settings.wind = Wind::CALM;
+                        settings.wind_random = false;
+                        Command::Wind { wind: Wind::CALM, random: false }
+                    })
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ];
         vec![
             SubMenu {
                 label: tr("intensity").into(),
@@ -317,6 +378,7 @@ impl ksni::Tray for Tray {
             }
             .into(),
             SubMenu { label: tr("accumulate").into(), submenu: surfaces, ..Default::default() }.into(),
+            SubMenu { label: tr("wind").into(), submenu: winds, ..Default::default() }.into(),
             SubMenu { label: tr("mode").into(), submenu: kinds, ..Default::default() }.into(),
             SubMenu {
                 label: tr("fight").into(),

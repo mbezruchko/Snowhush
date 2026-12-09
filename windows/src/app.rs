@@ -34,6 +34,7 @@ use crate::update::{self, Release};
 use crate::welcome::{self, Handlers};
 use snowhush_core::simulation::Mode;
 use snowhush_core::text::{self, tr};
+use snowhush_core::wind::{self, Wind};
 
 const CLASS: PCWSTR = w!("SnowhushController");
 const WM_TRAY: u32 = WM_APP + 1;
@@ -71,6 +72,16 @@ const ID_FIGHT_INVITE: u32 = 225;
 const ID_FIGHT_JOIN: u32 = 226;
 const ID_FIGHT_LEAVE: u32 = 227;
 const ID_OPACITY_FOLD: u32 = 221;
+const ID_WIND_FOLD: u32 = 228;
+const ID_WIND_RANDOM: u32 = 229;
+const ID_WIND_RESET: u32 = 230;
+/// The system's menu can't hold the wind's pad: its Wind submenu offers `wind::STOPS` from `ID_WIND_STRENGTH` and
+/// `wind::ARROWS` from `ID_WIND_WAY`.
+const ID_WIND_STRENGTH: u32 = 500;
+const ID_WIND_WAY: u32 = 520;
+/// The wind as the drawn menu's pad sets it: `ID_WIND` + its strength in steps of 5% times 360 + its direction.
+const ID_WIND: u32 = 10_000;
+const WIND_IDS: u32 = 21 * 360;
 /// Opacity from 10% up in steps of 5%: `ID_OPACITY` + the step.
 const ID_OPACITY: u32 = 400;
 const OPACITY_STEPS: u32 = 19;
@@ -206,6 +217,8 @@ thread_local! {
     static ACCUMULATE_OPEN: Cell<bool> = const { Cell::new(false) };
     /// Whether Opacity shows its slider, for as long as the app runs.
     static OPACITY_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// Whether Wind shows its pad, for as long as the app runs.
+    static WIND_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Marks a link to a room handed over in WM_COPYDATA by another copy of Snowhush.
@@ -497,6 +510,7 @@ fn entries(settings: &Settings, login: bool, sliders: bool) -> Vec<Entry> {
         ]
     };
     entries.extend(accumulate(settings, !heaps.is_empty(), sliders));
+    entries.extend(winds(settings, sliders));
     entries.push(Entry::Submenu { label: tr("mode").to_string(), entries: modes, shimmer: false });
     if settings.fights() {
         let (status, hosting, inside) = crate::fight::shown();
@@ -558,6 +572,50 @@ fn accumulate(settings: &Settings, heaps: bool, drawn: bool) -> Vec<Entry> {
     ]
 }
 
+/// The wind: a pad Wind folds out in the drawn menu, with Random and Reset under it, its summary on the row; in the
+/// system's, a submenu of its strengths and eight ways, none chosen while it wanders, and choosing one has it blow as set.
+fn winds(settings: &Settings, drawn: bool) -> Vec<Entry> {
+    let (blowing, random) = (settings.wind, settings.wind_random);
+    // Reset is there only while the wind is off its default: calm, set by hand.
+    let off_default = random || blowing.strength > 0;
+    if drawn {
+        let open = WIND_OPEN.get();
+        let summary = if random { tr("random").to_string() } else { blowing.summary() };
+        return vec![
+            Entry::Disclosure { id: ID_WIND_FOLD, label: tr("wind").to_string(), summary, icons: Vec::new(), open, keeps_summary: true },
+            Entry::Wind { id: ID_WIND, wind: blowing, wanders: random, shown: open },
+            Entry::Action { id: ID_WIND_RANDOM, label: tr("random").to_string(), switch: Some(random), enabled: true, shown: open },
+            Entry::Action { id: ID_WIND_RESET, label: tr("reset").to_string(), switch: None, enabled: off_default, shown: open },
+        ];
+    }
+    let set = !random;
+    let blows = set && blowing.strength > 0;
+    let mut entries: Vec<Entry> = wind::STOPS
+        .iter()
+        .zip(ID_WIND_STRENGTH..)
+        .map(|(&stop, id)| Entry::choice(id, &if stop == 0 { tr("calm").to_string() } else { format!("{stop}%") }, set && stop == blowing.strength))
+        .collect();
+    entries.push(Entry::Separator);
+    for (k, &arrow) in wind::ARROWS.iter().enumerate() {
+        let chosen = blows && blowing.compass() == Some(k);
+        entries.push(Entry::Item {
+            id: ID_WIND_WAY + k as u32,
+            label: arrow.to_string(),
+            checked: chosen,
+            enabled: blows,
+            radio: true,
+            keep_open: false,
+            heart: false,
+        });
+    }
+    entries.extend([
+        Entry::Separator,
+        Entry::item(ID_WIND_RANDOM, tr("random"), random, true),
+        Entry::item(ID_WIND_RESET, tr("reset"), false, off_default),
+    ]);
+    vec![Entry::Submenu { label: tr("wind").to_string(), entries, shimmer: false }]
+}
+
 /// An intensity as its caption: a percentage, or Off.
 fn percent(intensity: u32) -> String {
     if intensity == 0 { tr("off").to_string() } else { format!("{intensity}%") }
@@ -600,7 +658,7 @@ unsafe fn append(menu: HMENU, entries: &[Entry]) {
                     append(submenu, entries);
                     let _ = AppendMenuW(menu, MF_POPUP, submenu.0 as usize, PCWSTR(text(label).as_ptr()));
                 }
-                Entry::Slider { .. } | Entry::Disclosure { .. } | Entry::Icons { .. } => {}
+                Entry::Slider { .. } | Entry::Disclosure { .. } | Entry::Icons { .. } | Entry::Wind { .. } | Entry::Action { .. } => {}
             }
         }
     }
@@ -619,6 +677,7 @@ fn choose(window: HWND, chosen: u32, login: bool) {
         }),
         ID_ACCUMULATE => ACCUMULATE_OPEN.set(!ACCUMULATE_OPEN.get()),
         ID_OPACITY_FOLD => OPACITY_OPEN.set(!OPACITY_OPEN.get()),
+        ID_WIND_FOLD => WIND_OPEN.set(!WIND_OPEN.get()),
         ID_LOGIN => {
             let status = prefs::set_opens_at_login(!login);
             log!("open at login {}: {status:?}", !login);
@@ -736,6 +795,26 @@ fn choose(window: HWND, chosen: u32, login: bool) {
                 id if (ID_SNOWFALL..ID_SNOWFALL + INTENSITY_STEPS).contains(&id) => {
                     settings.intensity = 5 * (id - ID_SNOWFALL);
                     Command::Intensity(settings.intensity as f32 / 100.0)
+                }
+                ID_WIND_RANDOM => {
+                    settings.wind_random = !settings.wind_random;
+                    Command::Wind { wind: settings.wind, random: settings.wind_random }
+                }
+                // Set by hand, from the pad or the submenu, the wind no longer wanders.
+                ID_WIND_RESET | ID_WIND_STRENGTH.. => {
+                    settings.wind = match chosen {
+                        ID_WIND_RESET => Wind::CALM,
+                        id if (ID_WIND..ID_WIND + WIND_IDS).contains(&id) => Wind::new((id - ID_WIND) / 360 * 5, (id - ID_WIND) % 360),
+                        id if (ID_WIND_WAY..ID_WIND_WAY + wind::ARROWS.len() as u32).contains(&id) => {
+                            Wind::new(settings.wind.strength, (id - ID_WIND_WAY) * 45)
+                        }
+                        id => match wind::STOPS.get((id - ID_WIND_STRENGTH) as usize) {
+                            Some(&stop) => Wind::new(stop, settings.wind.direction),
+                            None => return,
+                        },
+                    };
+                    settings.wind_random = false;
+                    Command::Wind { wind: settings.wind, random: false }
                 }
                 _ => return,
             };

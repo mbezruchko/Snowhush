@@ -27,6 +27,7 @@ use snowhush_core::modes::Picked;
 use snowhush_core::new_year::{self, Holiday};
 use snowhush_core::simulation::{Borrowed, Mapping, Mode, SnowSimulation, Stray, WindowId};
 use snowhush_core::text::tr;
+use snowhush_core::wind::{self, Wind};
 
 use crate::chores;
 use crate::fight;
@@ -46,6 +47,11 @@ pub enum Command {
     Intensity(f32),
     /// How opaque what falls is drawn, 0.1 to 1.
     FallingOpacity(f32),
+    /// The wind set from the menu, and whether it wanders on its own instead.
+    Wind {
+        wind: Wind,
+        random: bool,
+    },
     Ground(bool),
     Panel(bool),
     /// Accumulate's Wallpaper, and Deep Interaction: the snow lying in the wallpaper's picture, and the flakes falling
@@ -324,6 +330,16 @@ impl App {
                 self.settings.opacity = (opacity * 100.0).round() as u32;
                 self.screens.iter_mut().for_each(|screen| screen.simulation.falling_opacity = opacity);
             }
+            Command::Wind { wind, random } => {
+                self.settings.wind = wind;
+                self.settings.wind_random = random;
+                let blowing = blowing(&self.settings);
+                let now = Instant::now();
+                self.screens.iter_mut().for_each(|screen| {
+                    screen.simulation.set_wind(blowing);
+                    screen.wake(now);
+                });
+            }
             Command::Ground(on) => {
                 self.settings.ground = on;
                 let accumulates = self.settings.accumulates();
@@ -522,8 +538,13 @@ impl App {
         } else {
             (None, 0.0)
         };
+        // Left to wander, the wind blows alike on every display.
+        let wandering = self.settings.wind_random.then(wind::wandering_now);
         for screen in self.screens.iter_mut().filter(|screen| screen.next_due <= now) {
             screen.simulation.celebration = celebration;
+            if let Some(wind) = wandering {
+                screen.simulation.set_wind(wind);
+            }
             screen.simulation.fireworks_per_minute = rockets;
             // Shown over a full-screen app, the snow reaches the display's edges while the app has put the panels away,
             // so the drift lies along the bottom instead of over a panel no longer there. An overview isn't an app.
@@ -904,9 +925,15 @@ fn new_simulation(bounds: &Area, settings: &Settings, budget: PowerBudget) -> Sn
     simulation.picture_depth = settings.depth;
     simulation.restore_picture(settings.picture_level as f32 / 1000.0);
     simulation.falling_opacity = settings.opacity as f32 / 100.0;
+    simulation.set_wind(blowing(settings));
     simulation.set_modes(&settings.picked.modes());
     simulation.set_density(density(budget));
     simulation
+}
+
+/// The wind blowing now: as set, or where it has wandered to.
+fn blowing(settings: &Settings) -> V2 {
+    if settings.wind_random { wind::wandering_now() } else { settings.wind.vector() }
 }
 
 /// Power saver makes do with a little less snow.

@@ -20,6 +20,7 @@ use snowhush_core::modes::Picked;
 use snowhush_core::simulation::{Borrowed, Mapping, Mode, ScatterPiece, SnowSimulation, Stray};
 
 use snowhush_core::text::tr;
+use snowhush_core::wind::{self, Wind};
 
 use crate::clicks;
 use crate::desktop::{self, DesktopLayer};
@@ -51,6 +52,11 @@ pub enum Command {
     Intensity(f32),
     /// How opaque what falls is drawn, 0.1 to 1.
     FallingOpacity(f32),
+    /// The wind set from the menu, and whether it wanders on its own instead.
+    Wind {
+        wind: Wind,
+        random: bool,
+    },
     Ground(bool),
     Melt(bool),
     SnowOnWindows(bool),
@@ -184,6 +190,16 @@ fn run_loop(commands: &Receiver<Command>, links: &Links, mut settings: Settings)
                 Command::FallingOpacity(opacity) => {
                     settings.opacity = (opacity * 100.0).round() as u32;
                     screens.iter_mut().for_each(|screen| screen.simulation.falling_opacity = opacity);
+                }
+                Command::Wind { wind, random } => {
+                    settings.wind = wind;
+                    settings.wind_random = random;
+                    let blowing = blowing(&settings);
+                    let now = Clock::now();
+                    screens.iter_mut().for_each(|screen| {
+                        screen.simulation.set_wind(blowing);
+                        screen.wake(now);
+                    });
                 }
                 Command::Ground(on) => {
                     settings.ground = on;
@@ -483,10 +499,15 @@ fn run_loop(commands: &Receiver<Command>, links: &Links, mut settings: Settings)
             } else {
                 (None, 0.0)
             };
+            // Left to wander, the wind blows alike on every display.
+            let wandering = settings.wind_random.then(wind::wandering_now);
             for (index, screen) in
                 screens.iter_mut().enumerate().filter(|(_, screen)| recover_at.is_none() && screen.next_due <= now + clock.tolerance())
             {
                 screen.simulation.celebration = celebration;
+                if let Some(wind) = wandering {
+                    screen.simulation.set_wind(wind);
+                }
                 screen.simulation.fireworks_per_minute = rockets;
                 let in_front = tracker.covering(&screen.monitor.bounds);
                 // Shown over a full-screen app, the snow reaches down to the bottom of the display while the app has put
@@ -900,11 +921,17 @@ fn new_simulation(monitor: &Monitor, settings: &Settings) -> SnowSimulation {
     simulation.picture_depth = settings.depth;
     simulation.restore_picture(settings.picture_level as f32 / 1000.0);
     simulation.falling_opacity = settings.opacity as f32 / 100.0;
+    simulation.set_wind(blowing(settings));
     simulation.set_snowfall_held(!settings.welcomed);
     simulation.set_halloween(halloween::shows(settings));
     simulation.set_new_year(new_year::shows(settings));
     simulation.set_modes(&settings.picked.modes());
     simulation
+}
+
+/// The wind blowing now: as set, or where it has wandered to.
+fn blowing(settings: &Settings) -> V2 {
+    if settings.wind_random { wind::wandering_now() } else { settings.wind.vector() }
 }
 
 fn power_budget() -> PowerBudget {
