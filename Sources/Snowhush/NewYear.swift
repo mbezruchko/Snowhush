@@ -1,6 +1,6 @@
 import AppKit
 
-/// The New Year: a decorated fir stands in the snow with presents under it from December 20 until dawn on January 8,
+/// The New Year: a decorated fir stands in the snow with presents under it from December 1 until dawn on January 8,
 /// and any other day it is turned on from the menu.
 enum NewYear {
     /// Whether it is the season, wanted or not.
@@ -8,7 +8,7 @@ enum NewYear {
     static func isSeason(at date: Date = Date()) -> Bool {
         if UserDefaults.standard.bool(forKey: "previewNewYear") { return true }
         let parts = Calendar.current.dateComponents([.month, .day, .hour], from: date)
-        return parts.month == 12 && (parts.day ?? 0) >= 20 || parts.month == 1 && ((parts.day ?? 0) < 8 || parts.day == 8 && (parts.hour ?? 0) < 6)
+        return parts.month == 12 || parts.month == 1 && ((parts.day ?? 0) < 8 || parts.day == 8 && (parts.hour ?? 0) < 6)
     }
 
     /// Seconds past the New Year's midnight, from ten seconds before it, for the countdown, until the fireworks are

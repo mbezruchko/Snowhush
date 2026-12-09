@@ -51,7 +51,7 @@ With Deep Interaction on, snowmen walk your wallpaper, small in the distance and
 
 ## New Year
 
-From December 20 until January 8 a decorated fir stands in the snow at the left of the screen. Its boughs sway in the wind and bend under the cursor, catch the falling snow and shake it off; presents lie under it, and a hand reaches out of one when the cursor comes near. Fireworks rise far off in the wallpaper's sky through the season, more and more toward the New Year, and at midnight on New Year's Eve the garland counts down the last ten seconds and every hand comes out with a sparkler. Choose Mode › New Year to have it any other day, as long as snow is falling.
+From December 1 until January 8 a decorated fir stands in the snow at the left of the screen. Its boughs sway in the wind and bend under the cursor, catch the falling snow and shake it off; presents lie under it, and a hand reaches out of one when the cursor comes near. Fireworks rise far off in the wallpaper's sky through the season, more and more toward the New Year, and at midnight on New Year's Eve the garland counts down the last ten seconds and every hand comes out with a sparkler. Choose Mode › New Year to have it any other day, as long as snow is falling.
 
 ## Halloween
 
