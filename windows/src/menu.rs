@@ -9,12 +9,15 @@ use std::sync::Once;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_WRAP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2, D2D1_LINE_JOIN_ROUND,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
@@ -43,6 +46,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, Result, s, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use snowhush_core::geometry::V2;
+use snowhush_core::wind::{self, Wind};
+
 use crate::log;
 use crate::tracker;
 
@@ -50,6 +56,15 @@ const CLASS: PCWSTR = w!("SnowhushMenu");
 const TIMER_SUBMENU: usize = 1;
 /// Looks for the pointer leaving the menu, which sends no messages once it is over other windows.
 const TIMER_POINTER: usize = 2;
+/// Builds the entries again now and then while the menu is open, for what changes on its own, such as a room opening.
+const TIMER_REFRESH: usize = 3;
+/// The colours a snowball fight's name runs round through, as on the Mac, how wide one round is and how long it takes
+/// to slide by; and how often it is drawn as it slides.
+const SHIMMER: [(f32, f32, f32); 6] =
+    [(1.0, 0.42, 0.78), (0.78, 0.45, 1.0), (0.45, 0.58, 1.0), (0.36, 0.85, 1.0), (0.78, 0.45, 1.0), (1.0, 0.42, 0.78)];
+const SHIMMER_WIDTH: f32 = 140.0;
+const SHIMMER_ROUND: f32 = 2.5;
+const TIMER_SHIMMER: usize = 4;
 /// The first build of Windows 11 22H2, which has the system's backdrops.
 const BACKDROP_BUILD: u32 = 22621;
 /// Sizes in DIPs, after the menus of Windows 11.
@@ -73,6 +88,14 @@ const THUMB: f32 = 10.0;
 const TRACK: f32 = 4.0;
 /// A panel with a slider is at least this wide, for its steps to lie far enough apart.
 const SLIDER_WIDTH: f32 = 240.0;
+/// The wind's pad: its row, the field in it, and the ring of its handle, which stays inside the field at full strength.
+const WIND_ROW: f32 = 146.0;
+const WIND_FIELD: f32 = 136.0;
+const WIND_TOP: f32 = 2.0;
+const WIND_HANDLE: f32 = 11.0;
+/// A toggle switch at the end of a row, after the system's.
+const SWITCH_WIDTH: f32 = 40.0;
+const SWITCH_HEIGHT: f32 = 20.0;
 /// A row of icons, each over its label, and the least width each takes.
 const ICONS: f32 = 56.0;
 const TILE_WIDTH: f32 = 72.0;
@@ -126,6 +149,8 @@ pub enum Entry {
     Submenu {
         label: String,
         entries: Vec<Entry>,
+        /// Its name drawn in the colours a snowball fight's shimmers through on the Mac.
+        shimmer: bool,
     },
     /// Folds the row under it out or away, leaving the menu open; folded, `summary` trails it, and unfolded too with
     /// `keeps_summary`, for a value the row sets. With `icons`, those trail it instead: less room than their names.
@@ -141,6 +166,25 @@ pub enum Entry {
     /// is folded.
     Icons {
         tiles: Vec<Tile>,
+        shown: bool,
+    },
+    /// The wind's pad, after the Mac's: dragged out from the middle, the farther the stronger, it goes to the menu's
+    /// `toggle` as `id + strength / 5 * 360 + direction`, leaving the menu open. While the wind wanders on its own, it
+    /// shows it as it blows. Empty while a `Disclosure` above has it folded away.
+    Wind {
+        id: u32,
+        wind: Wind,
+        wanders: bool,
+        shown: bool,
+    },
+    /// A row that leaves the menu open, empty while a `Disclosure` above has it folded away: with `switch`, it switches
+    /// something on or off, shown by a toggle switch at its end like the system's; without, it does something. Unlike
+    /// an item's checkmark, neither moves the labels of the rows over.
+    Action {
+        id: u32,
+        label: String,
+        switch: Option<bool>,
+        enabled: bool,
         shown: bool,
     },
     Separator,
@@ -159,6 +203,8 @@ pub struct Tile {
 pub enum Icon {
     Ground,
     Windows,
+    Wallpaper,
+    Selection,
 }
 
 impl Entry {
@@ -194,8 +240,12 @@ impl Entry {
 
     fn label(&self) -> Option<&str> {
         match self {
-            Entry::Item { label, .. } | Entry::Submenu { label, .. } | Entry::Header(label) | Entry::Disclosure { label, .. } => Some(label),
-            Entry::Separator | Entry::Slider { .. } | Entry::Icons { .. } => None,
+            Entry::Item { label, .. }
+            | Entry::Submenu { label, .. }
+            | Entry::Header(label)
+            | Entry::Disclosure { label, .. }
+            | Entry::Action { label, .. } => Some(label),
+            Entry::Separator | Entry::Slider { .. } | Entry::Icons { .. } | Entry::Wind { .. } => None,
         }
     }
 
@@ -203,7 +253,8 @@ impl Entry {
         match self {
             Entry::Item { enabled, .. } => *enabled,
             Entry::Submenu { .. } | Entry::Disclosure { .. } => true,
-            Entry::Icons { shown, .. } | Entry::Slider { shown, .. } => *shown,
+            Entry::Icons { shown, .. } | Entry::Slider { shown, .. } | Entry::Wind { shown, .. } => *shown,
+            Entry::Action { enabled, shown, .. } => *enabled && *shown,
             Entry::Separator | Entry::Header(_) => false,
         }
     }
@@ -222,6 +273,14 @@ impl Entry {
                     0.0
                 }
             }
+            Entry::Wind { shown, .. } => {
+                if *shown {
+                    WIND_ROW
+                } else {
+                    0.0
+                }
+            }
+            Entry::Action { shown: false, .. } => 0.0,
             _ => ROW,
         }
     }
@@ -230,8 +289,9 @@ impl Entry {
         matches!(self, Entry::Submenu { .. })
     }
 
-    fn is_slider(&self) -> bool {
-        matches!(self, Entry::Slider { .. })
+    /// A slider or the wind's pad: dragged, and moved by the arrow keys and the wheel.
+    fn drags(&self) -> bool {
+        matches!(self, Entry::Slider { .. } | Entry::Wind { .. })
     }
 
     fn tiles(&self) -> usize {
@@ -383,6 +443,8 @@ struct Menu {
     heading: IDWriteTextFormat,
     caption: IDWriteTextFormat,
     glyphs: IDWriteTextFormat,
+    /// When it opened, for where a shimmering name's colours have slid to.
+    opened: std::time::Instant,
 }
 
 thread_local! {
@@ -431,6 +493,8 @@ pub fn track(x: i32, y: i32, entries: Vec<Entry>, light: bool, toggle: &mut dyn 
         let _ = SetForegroundWindow(root);
         SetCapture(root);
         SetTimer(Some(root), TIMER_POINTER, 50, None);
+        SetTimer(Some(root), TIMER_REFRESH, 500, None);
+        SetTimer(Some(root), TIMER_SHIMMER, 33, None);
 
         while !CLOSED.get() {
             let mut message = MSG::default();
@@ -451,6 +515,8 @@ pub fn track(x: i32, y: i32, entries: Vec<Entry>, light: bool, toggle: &mut dyn 
 
         let _ = KillTimer(Some(root), TIMER_SUBMENU);
         let _ = KillTimer(Some(root), TIMER_POINTER);
+        let _ = KillTimer(Some(root), TIMER_REFRESH);
+        let _ = KillTimer(Some(root), TIMER_SHIMMER);
         let _ = ReleaseCapture();
         let windows: Vec<HWND> = MENU.take().map(|menu| menu.panels.iter().map(|panel| panel.window).collect()).unwrap_or_default();
         for window in windows.into_iter().rev() {
@@ -614,7 +680,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                         return false;
                     };
                     match menu.entry_at(p, point) {
-                        Some(i) if left && menu.panels[p].entries[i].is_slider() => {
+                        Some(i) if left && menu.panels[p].entries[i].drags() => {
                             menu.sliding = Some((p, i));
                             menu.drag(point);
                             true
@@ -659,6 +725,27 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 let mut point = POINT::default();
                 let _ = GetCursorPos(&mut point);
                 act(|menu| menu.sliding.is_none() && menu.panel_at(point).is_none() && menu.pointer(point));
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TIMER_SHIMMER => {
+                MENU.with(|menu| {
+                    let Ok(mut menu) = menu.try_borrow_mut() else { return };
+                    let Some(menu) = menu.as_mut() else { return };
+                    for p in 0..menu.panels.len() {
+                        // The wind's pad follows the wind as it wanders.
+                        let moving =
+                            |entry: &Entry| matches!(entry, Entry::Submenu { shimmer: true, .. } | Entry::Wind { wanders: true, shown: true, .. });
+                        if menu.panels[p].entries.iter().any(moving) {
+                            menu.render(p);
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TIMER_REFRESH => {
+                if TOGGLED.get().is_none() {
+                    TOGGLED.set(Some(0));
+                }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TIMER_SUBMENU => {
@@ -736,6 +823,7 @@ impl Menu {
                 heading,
                 caption,
                 glyphs,
+                opened: std::time::Instant::now(),
             })
         }
     }
@@ -755,6 +843,7 @@ impl Menu {
                     unsafe { self.layout(summary, 10_000.0)?.GetMetrics(&mut trailing)? };
                     trailing.widthIncludingTrailingWhitespace + 16.0
                 }
+                Entry::Action { switch: Some(_), .. } => SWITCH_WIDTH,
                 _ => 0.0,
             };
             widest = widest.max(metrics.widthIncludingTrailingWhitespace + heart + summary);
@@ -768,7 +857,7 @@ impl Menu {
         }
         let marks = entries.iter().any(|entry| matches!(entry, Entry::Item { checked, radio, keep_open, .. } if *checked || *radio || *keep_open));
         let label = if marks { LABEL } else { INSET };
-        let least = if entries.iter().any(Entry::is_slider) { SLIDER_WIDTH } else { MIN_WIDTH };
+        let least = if entries.iter().any(Entry::drags) { SLIDER_WIDTH } else { MIN_WIDTH };
         Ok(Panel {
             window: HWND::default(),
             entries,
@@ -827,21 +916,46 @@ impl Menu {
         changed
     }
 
-    /// Moves the slider being dragged to the stop nearest the pointer.
+    /// Moves the slider being dragged to the stop nearest the pointer, or the wind pad's handle to the pointer.
     fn drag(&mut self, point: POINT) -> bool {
         let Some((p, i)) = self.sliding else { return false };
         let panel = &self.panels[p];
-        let &Entry::Slider { stops, .. } = &panel.entries[i] else { return false };
-        let (left, right) = travel(panel);
         let x = (point.x - panel.frame.left) as f32 / self.scale;
-        let along = ((x - left) / (right - left)).clamp(0.0, 1.0);
-        self.set_slider(p, i, (along * (stops - 1) as f32).round() as u32)
+        match panel.entries[i] {
+            Entry::Slider { stops, .. } => {
+                let (left, right) = travel(panel);
+                let at = (((x - left) / (right - left)).clamp(0.0, 1.0) * (stops - 1) as f32).round() as u32;
+                self.set_slider(p, i, at)
+            }
+            Entry::Wind { wind, .. } => {
+                let y = (point.y - panel.frame.top) as f32 / self.scale;
+                let (middle, reach) = pad(panel, panel.tops[i]);
+                let next = Wind::dragged(V2::new(x - middle.X, middle.Y - y), reach, wind.direction);
+                self.set_wind(p, i, next)
+            }
+            _ => false,
+        }
     }
 
-    /// Moves a slider a stop up or down, if entry `i` of panel `p` is one.
+    /// Moves a slider a stop up or down, or the wind's strength 5% up or down, if entry `i` of panel `p` is either.
     fn nudge(&mut self, p: usize, i: usize, step: i32) -> bool {
-        let &Entry::Slider { at, stops, .. } = &self.panels[p].entries[i] else { return false };
-        self.set_slider(p, i, (at as i32 + step).clamp(0, stops as i32 - 1) as u32)
+        match self.panels[p].entries[i] {
+            Entry::Slider { at, stops, .. } => self.set_slider(p, i, (at as i32 + step).clamp(0, stops as i32 - 1) as u32),
+            Entry::Wind { wind, .. } => self.set_wind(p, i, Wind::new((wind.strength as i32 + 5 * step).max(0) as u32, wind.direction)),
+            _ => false,
+        }
+    }
+
+    /// Has the wind pad of entry `i` of panel `p` blow as `next`; one left to wander blows as set from then on.
+    fn set_wind(&mut self, p: usize, i: usize, next: Wind) -> bool {
+        let Entry::Wind { id, wind, wanders, .. } = &mut self.panels[p].entries[i] else { return false };
+        if *wind == next && !*wanders {
+            return false;
+        }
+        *wind = next;
+        *wanders = false;
+        TOGGLED.set(Some(*id + next.strength / 5 * 360 + next.direction));
+        true
     }
 
     fn set_slider(&mut self, p: usize, i: usize, next: u32) -> bool {
@@ -983,7 +1097,7 @@ impl Menu {
                 CLOSED.set(true);
                 false
             }
-            Entry::Disclosure { id, .. } => {
+            Entry::Disclosure { id, .. } | Entry::Action { id, enabled: true, shown: true, .. } => {
                 TOGGLED.set(Some(*id));
                 false
             }
@@ -1063,7 +1177,7 @@ impl Menu {
         let last = self.panels.len() - 1;
         if (is(VK_LEFT.0) || is(VK_RIGHT.0))
             && let Some(i) = self.panels[last].hover
-            && self.panels[last].entries[i].is_slider()
+            && self.panels[last].entries[i].drags()
         {
             return self.nudge(last, i, if is(VK_RIGHT.0) { 1 } else { -1 });
         }
@@ -1199,6 +1313,29 @@ impl Menu {
                         }
                         continue;
                     }
+                    &Entry::Wind { wind, wanders, shown, .. } => {
+                        if shown {
+                            let blowing = if wanders { wind::wandering_now() } else { wind.vector() };
+                            self.wind_pad(target, panel, top, blowing, self.sliding == Some((p, i)), panel.hover == Some(i))?;
+                        }
+                        continue;
+                    }
+                    Entry::Action { label, switch, enabled, shown, .. } => {
+                        if !*shown {
+                            continue;
+                        }
+                        if *enabled && panel.hover == Some(i) {
+                            let rect = D2D_RECT_F { left: PAD, top, right: panel.width - PAD, bottom: top + ROW };
+                            target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: ROW_RADIUS, radiusY: ROW_RADIUS }, &hover);
+                        }
+                        if let Some(on) = *switch {
+                            self.switch(target, panel, top, on)?;
+                        }
+                        let layout = self.layout(label, panel.width - panel.label - TRAILING / 2.0)?;
+                        let brush = if *enabled { &ink } else { &dim };
+                        target.DrawTextLayout(Vector2 { X: panel.label, Y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        continue;
+                    }
                     Entry::Disclosure { label, summary, icons, open, keeps_summary, .. } => {
                         if panel.hover == Some(i) {
                             let rect = D2D_RECT_F { left: PAD, top, right: panel.width - PAD, bottom: top + ROW };
@@ -1260,7 +1397,26 @@ impl Menu {
                     0.0
                 };
                 let layout = self.layout(label, panel.width - panel.label - shift - TRAILING / 2.0)?;
-                target.DrawTextLayout(Vector2 { X: panel.label + shift, Y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                if matches!(entry, Entry::Submenu { shimmer: true, .. }) {
+                    let stops: Vec<D2D1_GRADIENT_STOP> = SHIMMER
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &(r, g, b))| D2D1_GRADIENT_STOP {
+                            position: k as f32 / (SHIMMER.len() - 1) as f32,
+                            color: D2D1_COLOR_F { r, g, b, a: 1.0 },
+                        })
+                        .collect();
+                    let stops = target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_WRAP)?;
+                    let slid = (self.opened.elapsed().as_secs_f32() / SHIMMER_ROUND).fract() * SHIMMER_WIDTH;
+                    let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2 { X: panel.label - slid, Y: top },
+                        endPoint: Vector2 { X: panel.label - slid + SHIMMER_WIDTH, Y: top },
+                    };
+                    let shimmer = target.CreateLinearGradientBrush(&line, None, &stops)?;
+                    target.DrawTextLayout(Vector2 { X: panel.label + shift, Y: top }, &layout, &shimmer, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                } else {
+                    target.DrawTextLayout(Vector2 { X: panel.label + shift, Y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
             }
         }
         Ok(())
@@ -1328,6 +1484,30 @@ impl Menu {
                     target.DrawGeometry(&mound, brush, stroke, None);
                     target.DrawLine(Vector2 { X: x - half, Y: base }, Vector2 { X: x + half, Y: base }, brush, stroke, None);
                 }
+                Icon::Wallpaper => {
+                    let base = y + 16.0;
+                    let peaks = [(x - half, base), (x - 3.0, y + 5.0), (x + 1.5, y + 11.0), (x + 4.5, y + 7.5), (x + half, base)];
+                    for pair in peaks.windows(2) {
+                        target.DrawLine(Vector2 { X: pair[0].0, Y: pair[0].1 }, Vector2 { X: pair[1].0, Y: pair[1].1 }, brush, stroke, None);
+                    }
+                    target.DrawLine(Vector2 { X: x - half, Y: base }, Vector2 { X: x + half, Y: base }, brush, stroke, None);
+                }
+                Icon::Selection => {
+                    let (left, top, right, bottom) = (x - 9.0, y + 3.0, x + 9.0, y + 17.0);
+                    let dashes = |from: (f32, f32), to: (f32, f32)| {
+                        let length = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
+                        let pieces = (length / 4.5).round().max(1.0) as usize;
+                        for k in 0..pieces {
+                            let (a, b) = (k as f32 / pieces as f32, (k as f32 + 0.55) / pieces as f32);
+                            let at = |t: f32| Vector2 { X: from.0 + (to.0 - from.0) * t, Y: from.1 + (to.1 - from.1) * t };
+                            target.DrawLine(at(a), at(b), brush, stroke, None);
+                        }
+                    };
+                    dashes((left, top), (right, top));
+                    dashes((right, top), (right, bottom));
+                    dashes((right, bottom), (left, bottom));
+                    dashes((left, bottom), (left, top));
+                }
             }
         }
         Ok(())
@@ -1370,6 +1550,102 @@ impl Menu {
         Ok(())
     }
 
+    /// The wind's pad in the row starting at `top`, after the Mac's: a well of dots, with an arrow out from the middle
+    /// the way `wind` blows, as far as its strength puts the handle's ring.
+    fn wind_pad(&self, target: &ID2D1RenderTarget, panel: &Panel, top: f32, wind: V2, dragging: bool, lit: bool) -> Result<()> {
+        let palette = self.palette;
+        let (middle, reach) = pad(panel, top);
+        let ink = |a: f32| D2D1_COLOR_F { a: palette.ink.a * a, ..palette.ink };
+        let field = D2D_RECT_F {
+            left: panel.label + 0.5,
+            top: top + WIND_TOP + 0.5,
+            right: panel.width - panel.label - 0.5,
+            bottom: top + WIND_TOP + WIND_FIELD - 0.5,
+        };
+        let well = D2D1_ROUNDED_RECT { rect: field, radiusX: 8.0, radiusY: 8.0 };
+        unsafe {
+            target.FillRoundedRectangle(&well, &target.CreateSolidColorBrush(&ink(0.06), None)?);
+            let rim = if dragging {
+                palette.ink
+            } else if lit {
+                palette.soft
+            } else {
+                palette.line
+            };
+            target.DrawRoundedRectangle(&well, &target.CreateSolidColorBrush(&rim, None)?, 1.0, None);
+            let dots = target.CreateSolidColorBrush(&ink(0.3), None)?;
+            let columns = ((reach.x / (reach.y / 3.0)).round() as i32).max(1);
+            for i in -columns..=columns {
+                for j in -3..=3 {
+                    let point = Vector2 { X: middle.X + i as f32 * reach.x / columns as f32, Y: middle.Y + j as f32 * reach.y / 3.0 };
+                    target.FillEllipse(&D2D1_ELLIPSE { point, radiusX: 1.5, radiusY: 1.5 }, &dots);
+                }
+            }
+            let out = wind::handle(wind, reach);
+            let tip = Vector2 { X: middle.X + out.x, Y: middle.Y - out.y };
+            let ring = target.CreateSolidColorBrush(&ink(if dragging { 0.28 } else { 0.16 }), None)?;
+            target.FillEllipse(&D2D1_ELLIPSE { point: tip, radiusX: WIND_HANDLE, radiusY: WIND_HANDLE }, &ring);
+            let arrow = target.CreateSolidColorBrush(&palette.ink, None)?;
+            let length = out.length();
+            if length <= 0.5 {
+                target.FillEllipse(&D2D1_ELLIPSE { point: middle, radiusX: 3.5, radiusY: 3.5 }, &arrow);
+                return Ok(());
+            }
+            let along = (out.x / length, -out.y / length);
+            let head = (length * 0.7).min(9.0);
+            let wing = head * 0.62;
+            let base = (tip.X - along.0 * head, tip.Y - along.1 * head);
+            let round = self.d2d.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 10.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                },
+                None,
+            )?;
+            target.DrawLine(middle, Vector2 { X: base.0 + along.0, Y: base.1 + along.1 }, &arrow, 3.0, &round);
+            let head = self.d2d.CreatePathGeometry()?;
+            let sink = head.Open()?;
+            sink.BeginFigure(tip, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(Vector2 { X: base.0 - along.1 * wing, Y: base.1 + along.0 * wing });
+            sink.AddLine(Vector2 { X: base.0 + along.1 * wing, Y: base.1 - along.0 * wing });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            target.FillGeometry(&head, &arrow, None);
+            target.DrawGeometry(&head, &arrow, 1.5, &round);
+        }
+        Ok(())
+    }
+
+    /// A toggle switch at the end of the row starting at `top`, like the system's: filled with the accent and its knob
+    /// to the right while on, outlined with its knob to the left while off.
+    fn switch(&self, target: &ID2D1RenderTarget, panel: &Panel, top: f32, on: bool) -> Result<()> {
+        let palette = self.palette;
+        let right = panel.width - PAD - 10.0;
+        let y = top + ROW / 2.0;
+        let rect = D2D_RECT_F { left: right - SWITCH_WIDTH, top: y - SWITCH_HEIGHT / 2.0, right, bottom: y + SWITCH_HEIGHT / 2.0 };
+        let radius = SWITCH_HEIGHT / 2.0;
+        let knob = |x: f32| D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: 6.0, radiusY: 6.0 };
+        unsafe {
+            if on {
+                let accent = target.CreateSolidColorBrush(&palette.accent, None)?;
+                let thumb = target.CreateSolidColorBrush(&palette.thumb, None)?;
+                target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &accent);
+                target.FillEllipse(&knob(right - radius), &thumb);
+            } else {
+                let soft = target.CreateSolidColorBrush(&palette.soft, None)?;
+                let inset = D2D_RECT_F { left: rect.left + 0.5, top: rect.top + 0.5, right: rect.right - 0.5, bottom: rect.bottom - 0.5 };
+                target.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: inset, radiusX: radius, radiusY: radius }, &soft, 1.0, None);
+                target.FillEllipse(&knob(rect.left + radius), &soft);
+            }
+        }
+        Ok(())
+    }
+
     /// One of the system's icons, centred on `x` in the row starting at `top`.
     fn glyph(&self, target: &ID2D1RenderTarget, glyph: &str, x: f32, top: f32, brush: &ID2D1SolidColorBrush) {
         let units: Vec<u16> = glyph.encode_utf16().collect();
@@ -1386,6 +1662,15 @@ enum Thumb {
     Resting,
     Hovered,
     Pressed,
+}
+
+/// The middle of the wind's pad in the row starting at `top`, in DIPs in its panel, and how far full strength reaches
+/// from it across and up and down: the field spans the panel as its sliders do.
+fn pad(panel: &Panel, top: f32) -> (Vector2, V2) {
+    let (left, right) = (panel.label, panel.width - panel.label);
+    let margin = WIND_HANDLE + 5.0;
+    let middle = Vector2 { X: (left + right) / 2.0, Y: top + WIND_TOP + WIND_FIELD / 2.0 };
+    (middle, V2::new((right - left) / 2.0 - margin, WIND_FIELD / 2.0 - margin))
 }
 
 /// Where a slider's thumb goes in a panel, from the first stop to the last, in DIPs from its left edge.

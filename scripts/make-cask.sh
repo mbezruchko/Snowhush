@@ -10,12 +10,12 @@ cask "snowhush" do
 
   url "https://github.com/mbezruchko/Snowhush/releases/download/v#{version}/Snowhush.dmg"
   name "Snowhush"
-  desc "Soft snow that falls, drifts and settles on the desktop"
+  desc "Animated weather effects on the desktop"
   homepage "https://snowhush.app/"
 
   livecheck do
-    url :url
-    strategy :github_latest
+    url "https://github.com/mbezruchko/Snowhush/releases/latest/download/appcast.xml"
+    strategy :sparkle, &:short_version
   end
 
   auto_updates true
@@ -30,6 +30,7 @@ cask "snowhush" do
     "~/Library/HTTPStorages/com.mbezruchko.Snowhush",
     "~/Library/HTTPStorages/com.mbezruchko.Snowhush.binarycookies",
     "~/Library/Preferences/com.mbezruchko.Snowhush.plist",
+    "~/Library/WebKit/com.mbezruchko.Snowhush",
   ]
 end
 CASK

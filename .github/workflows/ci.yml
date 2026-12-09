@@ -29,6 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --locked --release --bin Snowhush --manifest-path windows/Cargo.toml
+      # The app on its own, to try a branch on a Windows machine without installing the Store's package.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snowhush-windows-exe
+          path: windows/target/release/Snowhush.exe
       # The Microsoft Store's package, ready to upload to Partner Center.
       - run: windows/store/pack.ps1
         shell: pwsh
@@ -56,4 +61,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      # The rooms of snowball fights, which the app links: build.sh makes it for both architectures, this for the runner's.
+      - run: |
+          cargo build --locked --release --manifest-path net/Cargo.toml
+          mkdir -p build/net
+          cp net/target/release/libsnowhush_net.a build/net/
       - run: swift build -c release
