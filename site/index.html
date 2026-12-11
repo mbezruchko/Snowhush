@@ -566,6 +566,30 @@ a.menu-item { text-decoration: none; }
   .trait { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* More apps */
+
+.more { padding: 0 var(--gutter) clamp(72px, 10vw, 150px); }
+.more-inner { max-width: 1240px; margin: 0 auto; padding-top: 40px; border-top: 1px solid var(--rule); }
+.more h2 { margin: 0 0 32px; font-size: clamp(40px, 4.5vw, 64px); }
+.apps { display: flex; flex-wrap: wrap; gap: 16px; margin: 0; padding: 0; list-style: none; }
+.app {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px 28px 16px 16px;
+  border: 1px solid var(--rule);
+  border-radius: 24px;
+  background: var(--night-raised);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.3s var(--ease-out), transform 0.3s var(--ease-out);
+}
+.app:hover, .app:focus-visible { border-color: oklch(0.93 0.02 80 / 0.4); transform: translateY(-2px); }
+.app-icon { width: 72px; height: 72px; border-radius: 16px; background: var(--rule); flex: none; }
+.app-name { display: block; font-size: 24px; font-weight: 700; line-height: 1.2; }
+.app-go { display: block; color: var(--faint); font-size: 16px; }
+@media (max-width: 560px) { .app { width: 100%; } }
+
 /* End */
 
 .end { padding: clamp(24px, 4vw, 60px) var(--gutter) 40px; }
@@ -801,6 +825,20 @@ a.menu-item { text-decoration: none; }
           <dd>About 6% of one processor core and 65 MB of memory, and less on battery or in Low Power Mode. It pauses while your screen sleeps, locks or is covered.</dd>
         </div>
       </dl>
+    </div>
+  </section>
+
+  <section class="more" aria-labelledby="more-title">
+    <div class="more-inner">
+      <h2 id="more-title" class="display">Try our other apps</h2>
+      <ul class="apps">
+        <li>
+          <a class="app" href="https://kavoom.pages.dev" target="_blank" rel="noopener">
+            <img class="app-icon" src="/assets/kavoom.png" alt="" width="72" height="72">
+            <span><span class="app-name">Kavoom</span><span class="app-go">Take a look &rarr;</span></span>
+          </a>
+        </li>
+      </ul>
     </div>
   </section>
 </main>
