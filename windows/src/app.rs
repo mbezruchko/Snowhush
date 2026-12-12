@@ -16,6 +16,7 @@ use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegister
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT,
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -38,6 +39,9 @@ use snowhush_core::wind::{self, Wind};
 
 const CLASS: PCWSTR = w!("SnowhushController");
 const WM_TRAY: u32 = WM_APP + 1;
+/// Global hotkeys (issue #139): toggle the snow, and clear it.
+const HOTKEY_TOGGLE: i32 = 1;
+const HOTKEY_CLEAR: i32 = 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 /// Intensity from 0 up in steps of 5%: `ID_SNOWFALL` + the step.
 const ID_SNOWFALL: u32 = 100;
@@ -207,6 +211,8 @@ struct App {
     locked: bool,
     display_off: bool,
     away: bool,
+    /// Turned off and on from the global hotkey; paused snow keeps its tray icon.
+    enabled: bool,
     /// The version the tray last announced.
     update: Option<String>,
 }
@@ -273,7 +279,26 @@ pub fn run(link: Option<String>) -> Result<()> {
             SetTimer(Some(window), TIMER_UPDATES, 30_000, None);
         }
         SetTimer(Some(window), TIMER_HALLOWEEN, 60_000, None);
-        APP.set(Some(App { settings, commands, wake, snow, icon, emblem, light, locked: false, display_off: false, away: false, update: None }));
+        // Ctrl+Alt+S toggles the snow and Ctrl+Alt+C clears it (issue #139).
+        for (id, key) in [(HOTKEY_TOGGLE, b'S'), (HOTKEY_CLEAR, b'C')] {
+            if let Err(error) = RegisterHotKey(Some(window), id, MOD_CONTROL | MOD_ALT, key as u32) {
+                log!("hotkey {id} not registered: {error}");
+            }
+        }
+        APP.set(Some(App {
+            settings,
+            commands,
+            wake,
+            snow,
+            icon,
+            emblem,
+            light,
+            locked: false,
+            display_off: false,
+            away: false,
+            enabled: true,
+            update: None,
+        }));
         if let Some(link) = link {
             APP.with_borrow(|app| app.as_ref().map(|app| send(app, Command::FightLink(link))));
         }
@@ -317,6 +342,18 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 update(|app| app.display_off = off);
             }
             LRESULT(1)
+        }
+        WM_HOTKEY => {
+            match wparam.0 as i32 {
+                HOTKEY_TOGGLE => update(|app| app.enabled = !app.enabled),
+                HOTKEY_CLEAR => APP.with_borrow(|app| {
+                    if let Some(app) = app {
+                        send(app, Command::ClearSnow(!prefs::animations_enabled()));
+                    }
+                }),
+                _ => {}
+            }
+            LRESULT(0)
         }
         WM_CLOSE => {
             quit(window);
@@ -399,7 +436,7 @@ fn update(change: impl FnOnce(&mut App)) {
     APP.with_borrow_mut(|app| {
         let Some(app) = app else { return };
         change(app);
-        let active = !app.locked && !app.display_off && !app.away;
+        let active = app.enabled && !app.locked && !app.display_off && !app.away;
         send(app, Command::Active(active));
     });
 }
@@ -903,6 +940,10 @@ fn notify(window: HWND, title: &str, text: &str) {
 
 fn quit(window: HWND) {
     remove_tray_icon(window);
+    unsafe {
+        let _ = UnregisterHotKey(Some(window), HOTKEY_TOGGLE);
+        let _ = UnregisterHotKey(Some(window), HOTKEY_CLEAR);
+    }
     if let Some(mut app) = APP.with_borrow_mut(Option::take) {
         send(&app, Command::Quit);
         if let Some(snow) = app.snow.take() {
