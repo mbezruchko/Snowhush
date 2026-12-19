@@ -1271,6 +1271,56 @@ fn rain_sprites(simulation: &SnowSimulation, kind: f32) -> Vec<Sprite> {
 }
 
 #[test]
+fn rain_is_dense_and_visible_enough_to_read_as_rain() {
+    let mut simulation = SnowSimulation::new(1200.0, 900.0, 0.75);
+    simulation.set_mode(Mode::Rain);
+    run(&mut simulation, 0.5, AWAY);
+    let drops = rain_sprites(&simulation, 1.0);
+    assert!(drops.len() > 100, "only {} falling drops", drops.len());
+    assert!(drops.iter().all(|drop| drop.alpha >= 0.2), "rain opacity below its visibility floor");
+}
+
+#[test]
+fn clear_snow_does_nothing_in_rain_only_mode() {
+    let mut simulation = SnowSimulation::new(800.0, 600.0, 0.75);
+    run(&mut simulation, 30.0, AWAY);
+    simulation.set_mode(Mode::Rain);
+    let before = ground(&simulation);
+    simulation.clear_snow(-1.0, false);
+    run(&mut simulation, 1.0, AWAY);
+    assert!(ground(&simulation) >= before * 0.95, "rain-only clear removed ground snow");
+}
+
+#[test]
+fn clear_snow_uses_the_slower_sweep() {
+    let mut simulation = SnowSimulation::new(800.0, 600.0, 0.75);
+    run(&mut simulation, 30.0, AWAY);
+    assert!(ground(&simulation) > 0.0);
+    simulation.clear_snow(-1.0, false);
+    run(&mut simulation, 0.6, AWAY);
+    assert!(ground(&simulation) > 0.0, "the clearing sweep finished at the old speed");
+    run(&mut simulation, 5.0, AWAY);
+    assert!(!simulation.has_snow(), "the slow clearing sweep didn't finish");
+}
+
+#[test]
+fn automatic_clear_is_requested_at_half_the_display_height() {
+    let mut simulation = SnowSimulation::new(800.0, 600.0, 1.0);
+    simulation.set_ground_height_for_test(300.0);
+    run(&mut simulation, 1.0 / 60.0, AWAY);
+    assert!(simulation.take_auto_clear_requested());
+}
+
+#[test]
+fn automatic_clear_is_not_requested_in_rain_only_mode() {
+    let mut simulation = SnowSimulation::new(800.0, 600.0, 1.0);
+    simulation.set_ground_height_for_test(300.0);
+    simulation.set_mode(Mode::Rain);
+    run(&mut simulation, 1.0 / 60.0, AWAY);
+    assert!(!simulation.take_auto_clear_requested());
+}
+
+#[test]
 fn rain_runs_down_a_window_and_hangs_under_its_bottom_edge() {
     let none = HashSet::new();
     let mut simulation = SnowSimulation::new(1200.0, 900.0, 0.75);

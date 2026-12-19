@@ -29,7 +29,7 @@ use crate::desktop::DesktopLayer;
 use crate::light::{Backdrop, Sky, Wallpapers};
 use crate::log;
 use crate::picture::PictureSnow;
-use crate::prefs::Settings;
+use crate::prefs::{self, Settings};
 use crate::render::{Ambient, Gpu, LANTERN_REACH, Surface};
 use crate::tracker::{COVER_ONLY, Tracker, class_name, cloaked, local_frame, process_name};
 
@@ -324,6 +324,11 @@ impl Screen {
         }
         let cursor = self.cursor();
         let changed = self.simulation.step(dt, cursor);
+        if self.simulation.take_auto_clear_requested() {
+            let direction = self.simulation.breeze_direction();
+            let calm = !prefs::animations_enabled();
+            self.simulation.clear_snow(direction, calm);
+        }
         // Nothing to draw and nothing on its way: the frame shown last stays up, as it would, till the snow is stirred.
         if !changed && self.simulation.is_empty() {
             self.fade(gpu, dt, true);

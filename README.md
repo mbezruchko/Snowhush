@@ -28,6 +28,7 @@ A tiny app that lives in the menu bar on macOS and in the tray on Windows and Li
 - **Settles.** It piles up and slumps to a natural slope along the bottom of the screen, on any window with room above it, and on the Dock.
 - **Falls into your wallpaper.** With Deep Interaction on, it reads the depth of your wallpaper once and snows inside the picture: far flakes pass behind nearer mountains and trees and take the picture's light, and snow gathers on its slopes, ridges and boughs with a thickness of its own, glowing under a sunset, grey at dusk. It comes on over minutes, lies deeper over an hour unless Melt Snow holds it, and is still there next time; change the wallpaper and it starts over on the new one. Windows hide it, as they hide the wallpaper, and it costs nothing while it lies still.
 - **Moves.** Push the cursor through a drift and it parts and sprays. Drag or shake a window and its snow slides off and lands below.
+- **Clears.** When the ground drift reaches half the screen's height, Snowhush sweeps it away; on macOS, a JCB leads the clearing pass. Rain is left alone.
 - **Drops.** Close or minimize a window and its snow drops at once, in lumps that burst into powder where they land.
 - **Melts.** With Melt Snow on, the drift thaws slowly, so it never takes over your screen.
 - **Hides.** Screenshots and screen sharing show your desktop without it, unless you turn on Show in Screenshots.

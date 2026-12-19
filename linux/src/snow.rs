@@ -424,7 +424,7 @@ impl App {
             }
             Command::ClearSnow(calm) => {
                 let direction = self.screens.first().map_or(-1.0, |screen| screen.simulation.breeze_direction());
-                self.screens.iter_mut().for_each(|screen| screen.simulation.blow_away(direction, calm));
+                self.screens.iter_mut().for_each(|screen| screen.simulation.clear_snow(direction, calm));
             }
             Command::Mode { picked, calm } => {
                 self.settings.picked = picked;

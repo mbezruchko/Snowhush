@@ -12,6 +12,7 @@ final class ScreenSnow {
     private let tracker: WindowTracker
     private let displays: Displays
     private let light = SceneLight()
+    private let jcbView = JCBView(frame: .zero)
     /// The snow lying in the wallpaper, in windows of its own at the desktop's level.
     let picture: PictureSnow?
     private(set) var screen: NSScreen
@@ -172,6 +173,9 @@ final class ScreenSnow {
             displays.pass(from: self)
             picture?.stepFight()
         }
+        renderer.capacityReached = { [unowned self] in
+            clearWithJCB(calm: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        }
         renderer.sceneLight = { [unowned self] now in
             light.update(screen: self.screen, now: now)
             return (light.light, light.shadowTint, light.rim, light.lantern)
@@ -196,6 +200,9 @@ final class ScreenSnow {
         content.autoresizingMask = [.width, .height]
         content.addSubview(treeView)
         content.addSubview(view)
+        jcbView.frame = content.bounds
+        jcbView.autoresizingMask = [.width, .height]
+        content.addSubview(jcbView)
         window.contentView = content
         window.orderFrontRegardless()
         checkCovered()
@@ -485,11 +492,19 @@ final class ScreenSnow {
         tracker.watchClosely(now: CACurrentMediaTime())
     }
 
+    func clearWithJCB(calm: Bool) {
+        guard simulation.modes != [.rain], !simulation.isClearing else { return }
+        if !calm { jcbView.drive(duration: JCBView.sweepDuration) }
+        simulation.blowAway(direction: -1, calm: calm, sweep: JCBView.sweepDuration)
+        simulation.stirred()
+    }
+
     func close() {
         lookout?.invalidate()
         active = false
         view.isPaused = true
         view.delegate = nil
+        jcbView.stop()
         window.orderOut(nil)
         dock.close()
         picture?.close()

@@ -15,6 +15,7 @@ use snowhush_core::simulation::{Pace, SnowSimulation, WindowId, WindowSurface};
 use crate::light::{self, Backdrop, Shade};
 use crate::log;
 use crate::picture::PictureSnow;
+use crate::prefs;
 use crate::render::{Ambient, Gpu, LANTERN_REACH, Surface};
 use crate::snow::App;
 use crate::source::Report;
@@ -304,6 +305,11 @@ impl Screen {
             }
         }
         let changed = self.simulation.step(dt, self.pointer(cursor));
+        if self.simulation.take_auto_clear_requested() {
+            let direction = self.simulation.breeze_direction();
+            let calm = !prefs::animations_enabled();
+            self.simulation.clear_snow(direction, calm);
+        }
         // Nothing to draw and nothing on its way: the frame shown last stays up, as it would, till the snow is stirred.
         if !changed && !self.pumpkins_shown && self.simulation.is_empty() {
             self.fade(gpu, dt, true);
