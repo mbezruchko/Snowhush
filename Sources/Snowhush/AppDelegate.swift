@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     private var newYearItem: NSMenuItem!
     private var fightItem: NSMenuItem?
     private var shimmerTimer: Timer?
-    /// Max Performance as it was before this player came into a snowball fight's room, to go back to on leaving it.
+    /// Max Smoothness as it was before this player came into a snowball fight's room, to go back to on leaving it.
     private var performanceBeforeFight: Bool?
     private var fightStatusItem: NSMenuItem?
     private var fightInviteItem: NSMenuItem?
@@ -534,7 +534,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         for snow in screens { snow.maxFrameRate = on }
     }
 
-    /// In a snowball fight's room the snow runs at full frame rate, snowballs flying smooth; leaving it, Max Performance
+    /// In a snowball fight's room the snow runs at full frame rate, snowballs flying smooth; leaving it, Max Smoothness
     /// goes back to what it was.
     private func boostForFight() {
         let inRoom = SnowballRoom.shared.me != nil
