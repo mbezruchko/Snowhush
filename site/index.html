@@ -429,6 +429,16 @@ a.menu-item { text-decoration: none; }
 .menu-pad.dragging { box-shadow: inset 0 0 0 1px currentColor; }
 .menu-pad:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.72 0.1 65 / 0.6); }
 .menu-pad svg { display: block; width: 100%; height: 140px; }
+/* Under it, Random fills while the wind wanders, and Reset beside it is only an icon. */
+.menu-buttons { display: grid; grid-template-columns: 1fr 34px; gap: 6px; padding: 0 12px 6px; }
+.menu-buttons .menu-item { justify-content: center; gap: 7px; padding: 0; border-radius: 8px; background: oklch(0.93 0.02 80 / 0.08); }
+.menu-buttons .menu-item:hover, .menu-buttons .menu-item:focus-visible { background: oklch(0.93 0.02 80 / 0.16); }
+.menu-buttons .menu-item[aria-disabled="true"]:hover { background: oklch(0.93 0.02 80 / 0.08); }
+.menu-buttons .menu-item[aria-checked="true"] { background: oklch(0.91 0.012 80 / 0.85); color: oklch(0.23 0.012 60); }
+.menu-buttons .menu-item[aria-checked="true"]:hover { background: oklch(0.91 0.012 80 / 0.95); }
+.menu-buttons .menu-item:focus-visible { box-shadow: 0 0 0 2px oklch(0.72 0.1 65 / 0.6); }
+.menu-buttons .menu-item[aria-checked]::before { content: none; }
+.menu-buttons svg { width: 14px; height: 14px; }
 .menu-shimmer {
   background: linear-gradient(to right, #ff6bc7, #c773ff, #7394ff, #5cd9ff, #c773ff, #ff6bc7) 0 0 / 140px 100%;
   background-clip: text;
@@ -754,8 +764,10 @@ a.menu-item { text-decoration: none; }
           <button class="menu-item menu-fold" type="button" role="menuitem" aria-expanded="false" aria-controls="menu-wind" data-fold><span>Wind</span><span class="menu-key" data-wind>Calm</span></button>
           <div id="menu-wind" role="group" aria-label="Wind" hidden>
             <div class="menu-pad" role="slider" tabindex="0" aria-label="Wind" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-wind-pad></div>
-            <button class="menu-item" type="button" role="menuitemcheckbox" data-toggle="windRandom" aria-checked="false">Random</button>
-            <button class="menu-item" type="button" role="menuitem" data-action="windReset" aria-disabled="true">Reset</button>
+            <div class="menu-buttons" role="none">
+              <button class="menu-item" type="button" role="menuitemcheckbox" data-toggle="windRandom" aria-checked="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3.5c5.5 0 5.5 10 11 10H21M3 17h3.5c1.8 0 3-1 4-2.4M13.6 9.4c1-1.4 2.1-2.4 3.9-2.4H21M18 4l3 3-3 3M18 14l3 3-3 3"/></svg><span>Random</span></button>
+              <button class="menu-item" type="button" role="menuitem" data-action="windReset" aria-label="Reset" title="Reset" aria-disabled="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v5.5h5.5M4.6 9.5a8.3 8.3 0 1 1-.6 4.5"/></svg></button>
+            </div>
           </div>
           <div class="menu-group" role="none">
             <button class="menu-item" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-mode">Mode</button>
