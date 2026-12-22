@@ -3440,7 +3440,8 @@ fn landing(layers: &[SnowLayer], spans: &[Span], x: f32, from: f32, to: f32, her
     let mut hit = None;
     let mut highest = -f32::MAX;
     for (li, span) in spans.iter().enumerate().skip(1).filter(|_| here) {
-        if to > span.high || from < span.low || x < span.left || x > span.right {
+        // Weighed up all together: which windows a flake is near is anyone's guess, for the processor too.
+        if !((to <= span.high) & (from >= span.low) & (x >= span.left) & (x <= span.right)) {
             continue;
         }
         let ledge = &layers[li];
