@@ -1132,14 +1132,9 @@ struct PileOut {
     float2 point;
 };
 
-/// How far over the drift along the bottom of the screen the snow further back shows, at most.
-constant float snowReach = 34.0;
-
 vertex PileOut pileVertex(uint vid [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
     float2 corner = float2(float(vid & 1), float(vid >> 1));
     float2 p = float2(corner.x * float(u.columnCount) * u.columnWidth, mix(u.pileBottom, u.pileTop, corner.y));
-    // Over the drift along the bottom of the screen shows the snow further back.
-    if (u.shake.w > 1.5) p.y += corner.y * snowReach;
     PileOut out;
     out.position = float4((p + u.origin + u.shake.xy) / u.viewSize * 2.0 - 1.0, 0.0, 1.0);
     out.point = p;
@@ -1171,48 +1166,15 @@ static float3 bumps(float2 p) {
                   dw * float2(b - a + k * w.y, c - a + k * w.x));
 }
 
-/// The snow along the bottom of the screen goes on into the screen: over its crest it is seen lying on the ground
-/// further back, smaller and closer together with the distance, until it thins out into patches and is gone. `level` is
-/// the height of the drift in front here, which shades the snow right behind it.
-static float4 snowBehind(const device float *heights, constant Uniforms &u, float2 point, float level) {
-    float near = 0.0;
-    for (int k = -2; k <= 2; k++) near += heightAt(heights, u, point.x + float(k) * 26.0) * 0.2;
-    float deep = smoothstep(2.0, 14.0, near);
-    float away = (point.y - near) / min(12.0 + 0.55 * near, snowReach);
-    if (deep <= 0.0 || away >= 1.0 || point.y < level - 3.0) return float4(0.0);
-    // The ground runs off to a horizon this far up.
-    float shrink = 240.0 / max(240.0 - point.y, 40.0);
-    float2 ground = float2((point.x - u.viewSize.x * 0.5) * shrink, point.y * shrink * 3.4);
-    float3 wide = bumps(ground * 0.021 + 5.1), lump = bumps(ground * 0.075 + 77.7), grains = bumps(ground * float2(0.30, 0.13) + 23.7);
-    float patches = wide.x * 0.9 + lump.x * 0.5 + grains.x * 0.45;
-    float cover = smoothstep(-0.22, 0.22, patches + 0.62 - 1.25 * max(away, 0.0)) * deep * smoothstep(1.0, 0.8, away);
-    // The tree is drawn under all the snow: the snow behind it parts, or it would lie over the tree's foot and presents.
-    cover *= smoothstep(120.0, 190.0, abs(point.x - u.shake.z));
-    if (cover <= 0.0) return float4(0.0);
-
-    float3 shadow = mix(float3(0.72, 0.78, 0.88), u.shadowTint.rgb, u.shadowTint.a);
-    float3 surface = mix(float3(0.925, 0.94, 0.965), min(u.shadowTint.rgb * 1.18, float3(1.0)), u.shadowTint.a * 0.2);
-    float relief = dot(wide.yz * 0.8 + lump.yz * 0.7 + grains.yz * 0.25, float2(0.365, -0.73)) - lump.x * 0.4;
-    float shade = 0.35 + 0.35 * away + relief * 0.55 * (1.0 - 0.6 * u.shadowTint.a);
-    float3 color = mix(surface, shadow, clamp(shade, 0.0, 1.3)) * u.light.rgb;
-    color *= (1.0 - 0.18 * saturate(away)) * (1.0 - 0.24 * exp(-max(point.y - level, 0.0) / 3.0));
-    // Lying thinly far off, it lets the picture through.
-    return float4(color, 1.0) * (cover * (1.0 - 0.45 * saturate(away)));
-}
-
 fragment float4 pileFragment(PileOut in [[stage_in]],
                              const device float *heights [[buffer(0)]],
                              constant Uniforms &u [[buffer(1)]],
                              constant float4 *occluders [[buffer(2)]]) {
     float2 world = in.point + u.origin;
-    // A window in front hides another's snow; the drift along the bottom of the screen lies before them all, but the
-    // snow further back is behind them.
-    bool screened = false;
     for (int k = 0; k < u.occluderCount; k++) {
         float4 o = occluders[k];
-        if (world.x >= o.x && world.x < o.z && world.y >= o.y && world.y < o.w) screened = true;
+        if (world.x >= o.x && world.x < o.z && world.y >= o.y && world.y < o.w) discard_fragment();
     }
-    if (screened && u.shake.w <= 0.0) discard_fragment();
 
     float x = in.point.x;
     // Where along the heap itself: it stays put as the window's left edge is dragged under it.
@@ -1240,13 +1202,6 @@ fragment float4 pileFragment(PileOut in [[stage_in]],
     float coverage = saturate(depth * u.scale + 0.5)
         * saturate((in.point.y - bed) * u.scale + 0.5)
         * saturate((level - bed) / 0.75);
-    if (u.shake.w > 1.5) {
-        float4 behind = screened || snowy <= 0.0 ? float4(0.0) : snowBehind(heights, u, in.point, level) * snowy;
-        if (behind.a <= 0.0) discard_fragment();
-        behind.rgb = mix(behind.rgb, candle * behind.a, candlelight(u, world) * 0.4);
-        behind.rgb += garlandGlow(u, world) * 0.5 * behind.a;
-        return behind;
-    }
     if (coverage <= 0.0) discard_fragment();
 
     float slope = (heightAt(heights, u, x + 2.0) - heightAt(heights, u, x - 2.0)) * 0.25;

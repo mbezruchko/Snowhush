@@ -23,7 +23,7 @@ struct Uniforms {
     /// The cursor's glow: where it is, how far it reaches and how bright it is.
     var lantern = SIMD4<Float>(0, 0, 0, 0)
     /// How far everything is jolted: x and y. For a pile, z is how far along its window its snow has drifted, w one for the
-    /// drift along the bottom of the screen and two for the snow further back behind it.
+    /// drift along the bottom of the screen.
     var shake = SIMD4<Float>(0, 0, 0, 0)
     /// The pumpkins' candles: where each burns, how far its light reaches and how bright it is.
     var pumpkins = (SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0))
@@ -338,8 +338,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         let glass = sprites > 0 && simulation.hasGlassDrops ? encodeField(sprites: spriteBuffer, count: sprites, into: commandBuffer, matching: pass, uniforms: uniforms) : nil
         if !simulation.hasGlassDrops { field = nil }
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-        // The snow further back lies behind everything that stands in the drift, and behind the windows.
-        drawPiles(piles.filter(isGround), with: encoder, uniforms: uniforms, heights: heightBuffer, further: true)
         drawPumpkins(pumpkins, with: encoder, uniforms: uniforms)
         // Far off in the sky: behind the snow.
         if !fireworksOnDesktop(simulation.fireworks, uniforms.time), let fireworks = simulation.fireworks, !fireworks.isEmpty,
@@ -520,13 +518,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         return airTexture
     }
 
-    /// Whether this is the drift along the bottom of the screen: only it starts in the very corner.
-    private func isGround(_ pile: PileLayer) -> Bool {
-        pile.origin == .zero && pile.bottom == 0 && !pile.isDock
-    }
-
-    /// With `further`, draws the snow behind them, going on into the screen, in place of the drifts themselves.
-    private func drawPiles(_ piles: [PileLayer], with encoder: MTLRenderCommandEncoder, uniforms: Uniforms, heights: MTLBuffer, further: Bool = false) {
+    private func drawPiles(_ piles: [PileLayer], with encoder: MTLRenderCommandEncoder, uniforms: Uniforms, heights: MTLBuffer) {
         guard !piles.isEmpty else { return }
         var uniforms = uniforms
         let uniformsLength = MemoryLayout<Uniforms>.stride
@@ -537,14 +529,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             uniforms.pileBottom = pile.bottom
             uniforms.origin = pile.origin
             uniforms.shake.z = pile.drift
-            // The snow along the bottom of the screen: only it starts in the very corner.
-            uniforms.shake.w = isGround(pile) ? further ? 2 : 1 : 0
-            // Behind the drift, z is where the tree stands instead.
-            if further { uniforms.shake.z = simulation.tree?.base.x ?? -10_000 }
-            let reach = pile.top + 40
-            let hiding = further ? Array(simulation.desktopCovers.filter { $0.y < reach && $0.w > 0 }.prefix(32)) : pile.occluders
-            uniforms.occluderCount = Int32(hiding.count)
-            var occluders = hiding.isEmpty ? [SIMD4<Float>(repeating: 0)] : hiding
+            // Only the drift along the bottom of the screen starts in the very corner.
+            uniforms.shake.w = pile.origin == .zero && pile.bottom == 0 && !pile.isDock ? 1 : 0
+            uniforms.occluderCount = Int32(pile.occluders.count)
+            var occluders = pile.occluders.isEmpty ? [SIMD4<Float>(repeating: 0)] : pile.occluders
             encoder.setVertexBytes(&uniforms, length: uniformsLength, index: 0)
             encoder.setFragmentBuffer(heights, offset: pile.offset * MemoryLayout<Float>.stride, index: 0)
             encoder.setFragmentBytes(&uniforms, length: uniformsLength, index: 1)
