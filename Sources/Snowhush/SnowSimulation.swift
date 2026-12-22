@@ -553,10 +553,10 @@ final class SnowSimulation {
     private let trackTime: Float = 0.06
     private let maxMotes = 1500
     /// However much snow goes up at once, this much powder hangs in the air, and this much joins it in a step.
-    private let maxPowder = 2400
-    private let powderAtOnce = 120
+    private let maxPowder = 1600
+    private let powderAtOnce = 80
     /// Pieces of powder for each square point of snow thrown up.
-    private let powderShare: Float = 0.7
+    private let powderShare: Float = 0.45
     private let gustSweep: Float = 0.6
     private let gustLength: Float = 2.2
     private let gustWind: Float = 1000
