@@ -14,7 +14,8 @@ cbuffer Uniforms : register(b0) {
     float4 rim;
     // The cursor's glow: where it is, how far it reaches and how bright it is.
     float4 lantern;
-    // How far everything is jolted: x and y.
+    // How far everything is jolted: x and y. For a pile, z is how far along its window its snow has drifted, w one for the
+    // drift along the bottom of the screen.
     float4 shake;
     // The pumpkins' candles: where each burns, how far its light reaches and how bright it is.
     float4 pumpkins[3];
@@ -1122,6 +1123,27 @@ float heightAt(int start, float x) {
     return lerp(heights[start + i], heights[start + j], saturate(f - base));
 }
 
+// Evener across the plane than `hash`, whose neighbours are alike along the diagonals: relief would show it as streaks.
+float scatter(float2 p) {
+    float3 q = frac(p.xyx * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return frac((q.x + q.y) * q.z);
+}
+
+// Smooth noise in the plane about zero, from -0.5 to 0.5, and after it how steeply it rises along x and y.
+float3 bumps(float2 p) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 w = f * f * (3.0 - 2.0 * f);
+    float2 dw = 6.0 * f * (1.0 - f);
+    float a = scatter(i);
+    float b = scatter(i + float2(1.0, 0.0));
+    float c = scatter(i + float2(0.0, 1.0));
+    float d = scatter(i + 1.0);
+    float k = a - b - c + d;
+    return float3(a + (b - a) * w.x + (c - a) * w.y + k * w.x * w.y - 0.5, dw * float2(b - a + k * w.y, c - a + k * w.x));
+}
+
 float4 pileFragment(PileOut i) : SV_Target {
     float2 world = i.local + origin;
     [loop]
@@ -1132,7 +1154,7 @@ float4 pileFragment(PileOut i) : SV_Target {
 
     float x = i.local.x;
     // Where along the heap itself: it stays put as the window's left edge is dragged under it. A pile's shake.z is
-    // how far along its window the heap has drifted.
+    // how far along its window the heap has drifted, its shake.w one for the drift along the bottom of the screen.
     float2 grain = float2(x - shake.z, i.local.y);
     float level = heightAt(heightOffset, x);
     float bed = heightAt(heightOffset + columnCount, x);
@@ -1144,7 +1166,15 @@ float4 pileFragment(PileOut i) : SV_Target {
         level -= 2.5 * leaves;
         level += (smoothNoise(grain.x * 0.4) - 0.5) * 2.4 * saturate((level - bed) / 4.0) * leaves;
     }
-    float depth = level - i.local.y;
+    float smoothDepth = level - i.local.y;
+    // Snow ends in clumps and single crystals rather than a line. They stick out no more than 2 points, as far as the
+    // quad reaches over the highest snow, and a mere dusting stays whole.
+    float rough = (1.0 - leaves) * smoothstep(1.0, 6.0, level - bed);
+    float depth = smoothDepth;
+    float edge = rough * (1.0 - smoothstep(2.0, 5.0, smoothDepth));
+    if (edge > 0.0) {
+        depth += edge * (1.9 * bumps(float2(grain.x * 0.13, 3.7)).x + 2.1 * bumps(grain * 0.5 + 41.3).x);
+    }
     float coverage = saturate(depth * scale + 0.5)
         * saturate((i.local.y - bed) * scale + 0.5)
         * saturate((level - bed) / 0.75);
@@ -1157,12 +1187,44 @@ float4 pileFragment(PileOut i) : SV_Target {
     [branch] if (leaves < 1.0) {
         float3 shadow = lerp(float3(0.72, 0.78, 0.88), shadowTint.rgb, shadowTint.a);
         float3 surface = lerp(float3(0.925, 0.94, 0.965), min(shadowTint.rgb * 1.18, float3(1.0, 1.0, 1.0)), shadowTint.a * 0.2);
-        float shade = (1.0 - exp(-depth / 30.0)) * 0.32 + (1.0 - lit) * 0.6 * exp(-depth / 5.0);
-        color = lerp(surface, shadow, saturate(shade));
-        color = lerp(color, float3(0.975, 0.982, 0.995), exp(-depth * 0.9) * 0.6);
-        color += (hash(floor(i.position.xy)) - 0.5) * 0.02;
+        float shade = (1.0 - exp(-smoothDepth / 30.0)) * 0.32 + (1.0 - lit) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
+        // Lumps, smaller lumps on them and grains, lit from the upper left as the drift itself: the sides turned away
+        // and the hollows between them fall into shadow.
+        // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the lumps lie
+        // closer together.
+        float2 lying = grain;
+        if (shake.w > 0.0) lying.y -= 5.0 * exp(-max(smoothDepth, 0.0) / 6.0);
+        float lumps = 0.0;
+        if (rough > 0.0) {
+            float3 big = bumps(lying * float2(0.075, 0.095) + 7.3);
+            // Each is laid at its own angle, or the grid they share would show as streaks.
+            float2x2 turned = float2x2(0.8, -0.6, 0.6, 0.8);
+            float2x2 across = float2x2(0.28, 0.96, -0.96, 0.28);
+            float3 small = bumps(mul(turned, lying) * 0.19 + 19.1);
+            float3 fine = bumps(mul(across, lying) * 0.43 + 57.9);
+            float2 rise = big.yz * 1.05 + (mul(small.yz, turned)) * 0.6 + (mul(fine.yz, across)) * 0.3;
+            float3 facing = normalize(float3(-rise, 1.0));
+            float sunlit = dot(facing, float3(-0.365, 0.73, 0.578)) - 0.578;
+            float hollow = -(big.x * 0.5 + small.x * 0.35 + fine.x * 0.25);
+            // The further the shadows lean toward a colour, the gentler, or white snow would look stained with it.
+            lumps = (hollow * 0.7 - sunlit * 0.75) * rough * (1.0 - 0.9 * shadowTint.a);
+        }
+        color = lerp(surface, shadow, clamp(shade + lumps + 0.14 * rough, 0.0, lerp(1.7, 1.0, shadowTint.a)));
+        if (shake.w > 0.0) {
+            // Its front rounds down toward the viewer, out of the light, and behind the glass the screen's frame shades
+            // it along the bottom and in the corners.
+            float front = smoothstep(0.0, 1.0, smoothDepth / max(level, 14.0));
+            float side = min(world.x, viewSize.x - world.x);
+            float frame = 0.2 * exp(-i.local.y / 5.0) + 0.2 * exp(-side / 16.0);
+            color = lerp(color, shadow, 0.3 * front * rough) * (1.0 - (0.13 * front + frame) * rough);
+        }
+        color = lerp(color, float3(0.975, 0.982, 0.995), exp(-max(depth, 0.0) * 0.9) * 0.6);
+        color += (hash(floor(grain)) - 0.5) * lerp(0.02, 0.05, rough);
 
-        float seed = hash(floor(i.position.xy * 0.5) + 31.7);
+        // Crystals lying on it: many catch a little light, a few flash now and then.
+        float seed = hash(floor(grain * 0.5) + 31.7);
+        float crystal = smoothstep(0.93, 1.0, hash(floor(grain * 0.8) + 83.1)) * 0.55 * rough;
+        color = lerp(color, float3(1.0, 1.0, 1.0), crystal * (shake.w > 0.0 ? exp(-smoothDepth / 18.0) : 1.0));
         if (seed > 0.992) {
             float twinkle = pow(saturate(sin(time * (0.6 + seed * 1.8) + seed * 90.0)), 28.0);
             color = lerp(color, float3(1.0, 1.0, 1.0), twinkle * exp(-depth / 7.0));

@@ -79,7 +79,8 @@ struct Uniforms {
     rim: [f32; 4],
     /// The cursor's glow: where it is, how far it reaches and how bright it is.
     lantern: [f32; 4],
-    /// How far everything is jolted: x and y.
+    /// How far everything is jolted: x and y. For a pile, z is how far along its window its snow has drifted, w one for the
+    /// drift along the bottom of the screen.
     shake: [f32; 4],
     /// The pumpkins' candles: where each burns, how far its light reaches and how bright it is.
     pumpkins: [[f32; 4]; 3],
@@ -769,6 +770,7 @@ impl Surface {
                     uniforms.pile_bottom = pile.bottom;
                     uniforms.origin = [pile.origin.x, pile.origin.y];
                     uniforms.shake[2] = pile.drift;
+                    uniforms.shake[3] = if pile.ground { 1.0 } else { 0.0 };
                     uniforms.height_offset = pile.offset as i32;
                     uniforms.occluder_count = pile.occluders.len().min(16) as i32;
                     uniforms.occluders[..pile.occluders.len().min(16)].copy_from_slice(&pile.occluders[..pile.occluders.len().min(16)]);

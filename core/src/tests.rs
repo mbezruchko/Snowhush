@@ -118,6 +118,30 @@ fn cursor_sweeps_the_drift_aside() {
 }
 
 #[test]
+fn a_swept_drift_throws_up_dust_that_melts_into_the_air() {
+    let mut simulation = SnowSimulation::new(1280.0, 800.0, 1.0);
+    simulation.thaws = false;
+    run(&mut simulation, 60.0, AWAY);
+    simulation.set_intensity(0.0);
+    run(&mut simulation, 60.0, AWAY);
+    // Only dust is this soft.
+    let dust = |simulation: &SnowSimulation| {
+        let mut sprites = vec![Sprite::default(); simulation.sprite_count()];
+        let count = simulation.write_sprites(&mut sprites);
+        sprites[..count].iter().filter(|sprite| sprite.soft == 0.35).count()
+    };
+    assert_eq!(dust(&simulation), 0);
+
+    for i in 0..60 {
+        simulation.step(DT, V2::new(200.0 + i as f32 * 12.0, 8.0));
+    }
+    assert!(dust(&simulation) > 20, "{} pieces of dust", dust(&simulation));
+    assert_finite(&simulation);
+    run(&mut simulation, 2.0, AWAY);
+    assert_eq!(dust(&simulation), 0);
+}
+
+#[test]
 fn a_gust_blows_all_the_snow_away() {
     let mut simulation = SnowSimulation::new(1280.0, 800.0, 0.75);
     let none = HashSet::new();

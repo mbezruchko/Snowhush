@@ -111,6 +111,7 @@ impl Borrowed {
             bottom: self.bottom,
             occluders: &self.occluders,
             drift: self.drift,
+            ground: false,
         })
     }
 

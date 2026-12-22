@@ -330,8 +330,13 @@ impl SnowLayer {
         self.previous_base_y += by;
     }
 
+    /// The deepest its snow is now, whatever `top` was at the end of the last step.
+    pub fn highest(&self) -> f32 {
+        self.heights.iter().copied().fold(0.0, f32::max)
+    }
+
     pub fn refresh_top(&mut self) {
-        self.top = self.heights.iter().copied().fold(0.0, f32::max);
+        self.top = self.highest();
     }
 
     /// Adds snow, or what `blend` says, centred on `x` and returns the area that fell outside the layer.
