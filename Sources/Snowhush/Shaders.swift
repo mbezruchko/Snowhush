@@ -1149,6 +1149,23 @@ static float heightAt(const device float *h, constant Uniforms &u, float x) {
     return mix(h[i], h[j], saturate(f - base));
 }
 
+/// Evener across the plane than `hash`, whose neighbours are alike along the diagonals: relief would show it as streaks.
+static float scatter(float2 p) {
+    float3 q = fract(p.xyx * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+/// Smooth noise in the plane about zero, from -0.5 to 0.5, and after it how steeply it rises along x and y.
+static float3 bumps(float2 p) {
+    float2 i = floor(p), f = p - i;
+    float2 w = f * f * (3.0 - 2.0 * f), dw = 6.0 * f * (1.0 - f);
+    float a = scatter(i), b = scatter(i + float2(1.0, 0.0)), c = scatter(i + float2(0.0, 1.0)), d = scatter(i + 1.0);
+    float k = a - b - c + d;
+    return float3(a + (b - a) * w.x + (c - a) * w.y + k * w.x * w.y - 0.5,
+                  dw * float2(b - a + k * w.y, c - a + k * w.x));
+}
+
 fragment float4 pileFragment(PileOut in [[stage_in]],
                              const device float *heights [[buffer(0)]],
                              constant Uniforms &u [[buffer(1)]],
@@ -1172,7 +1189,16 @@ fragment float4 pileFragment(PileOut in [[stage_in]],
         level -= 2.5 * leaves;
         level += (noise(grain.x * 0.4) - 0.5) * 2.4 * saturate((level - bed) / 4.0) * leaves;
     }
-    float depth = level - in.point.y;
+    float smoothDepth = level - in.point.y;
+    // Snow ends in clumps and single crystals rather than a line. They stick out no more than 2 points, as far as the
+    // quad reaches over the highest snow, and a mere dusting stays whole.
+    float snowy = 1.0 - leaves;
+    float rough = snowy * smoothstep(1.0, 6.0, level - bed);
+    float depth = smoothDepth;
+    float edge = rough * (1.0 - smoothstep(2.0, 5.0, smoothDepth));
+    if (edge > 0.0) {
+        depth += edge * (1.9 * bumps(float2(grain.x * 0.13, 3.7)).x + 2.1 * bumps(grain * 0.5 + 41.3).x);
+    }
     float coverage = saturate(depth * u.scale + 0.5)
         * saturate((in.point.y - bed) * u.scale + 0.5)
         * saturate((level - bed) / 0.75);
@@ -1185,12 +1211,30 @@ fragment float4 pileFragment(PileOut in [[stage_in]],
     if (leaves < 1.0) {
         float3 shadow = mix(float3(0.72, 0.78, 0.88), u.shadowTint.rgb, u.shadowTint.a);
         float3 surface = mix(float3(0.925, 0.94, 0.965), min(u.shadowTint.rgb * 1.18, float3(1.0)), u.shadowTint.a * 0.2);
-        float shade = (1.0 - exp(-depth / 30.0)) * 0.32 + (1.0 - light) * 0.6 * exp(-depth / 5.0);
-        color = mix(surface, shadow, saturate(shade));
-        color = mix(color, float3(0.975, 0.982, 0.995), exp(-depth * 0.9) * 0.6);
-        color += (hash(floor(in.position.xy)) - 0.5) * 0.02;
+        float shade = (1.0 - exp(-smoothDepth / 30.0)) * 0.32 + (1.0 - light) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
+        // Lumps, smaller lumps on them and grains, lit from the upper left as the drift itself: the sides turned away
+        // and the hollows between them fall into shadow.
+        float lumps = 0.0;
+        if (rough > 0.0) {
+            float3 big = bumps(grain * float2(0.075, 0.095) + 7.3);
+            // Each is laid at its own angle, or the grid they share would show as streaks.
+            float2x2 turned = float2x2(0.8, 0.6, -0.6, 0.8), across = float2x2(0.28, -0.96, 0.96, 0.28);
+            float3 small = bumps(turned * grain * 0.19 + 19.1);
+            float3 fine = bumps(across * grain * 0.43 + 57.9);
+            float2 rise = big.yz * 1.05 + (small.yz * turned) * 0.6 + (fine.yz * across) * 0.3;
+            float3 facing = normalize(float3(-rise, 1.0));
+            float lit = dot(facing, float3(-0.365, 0.73, 0.578)) - 0.578;
+            float hollow = -(big.x * 0.5 + small.x * 0.35 + fine.x * 0.25);
+            // The further the shadows lean toward a colour, the gentler, or white snow would look stained with it.
+            lumps = (hollow * 0.7 - lit * 0.75) * rough * (1.0 - 0.9 * u.shadowTint.a);
+        }
+        color = mix(surface, shadow, clamp(shade + lumps + 0.14 * rough, 0.0, mix(1.7, 1.0, u.shadowTint.a)));
+        color = mix(color, float3(0.975, 0.982, 0.995), exp(-max(depth, 0.0) * 0.9) * 0.6);
+        color += (hash(floor(grain)) - 0.5) * mix(0.02, 0.05, rough);
 
-        float seed = hash(floor(in.position.xy * 0.5) + 31.7);
+        // Crystals lying on it: many catch a little light, a few flash now and then.
+        float seed = hash(floor(grain * 0.5) + 31.7);
+        color = mix(color, float3(1.0), smoothstep(0.93, 1.0, hash(floor(grain * 0.8) + 83.1)) * 0.55 * rough);
         if (seed > 0.992) {
             float twinkle = pow(saturate(sin(u.time * (0.6 + seed * 1.8) + seed * 90.0)), 28.0);
             color = mix(color, float3(1.0), twinkle * exp(-depth / 7.0));
