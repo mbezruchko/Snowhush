@@ -279,8 +279,8 @@ pub struct PileLayer<'a> {
     pub occluders: &'a [[f32; 4]],
     /// How far along its window the snow has moved since it came; what is drawn in it moves along.
     pub drift: f32,
-    /// The drift along the bottom of the screen, which looks as if it lay behind the glass.
-    pub ground: bool,
+    /// The drift along the very bottom of the display, which looks as if it lay behind the glass.
+    pub behind_glass: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -515,6 +515,8 @@ pub struct SnowSimulation {
     pub accumulates: bool,
     /// Whether snow and leaves settle along the bottom of the screen; rain splashes there either way.
     pub ground_settles: bool,
+    /// Whether the ground is the very bottom of the display, rather than the top of a taskbar or panel along it.
+    pub ground_at_edge: bool,
     /// How opaque snow, leaves and rain are while they fall, from the sky or off a window; once settled they show in full.
     pub falling_opacity: f32,
     /// Side edges, left and right, with no display past them: a window slid past one leaves its snow heaped against the edge.
@@ -598,6 +600,7 @@ impl SnowSimulation {
             thaws: false,
             accumulates: true,
             ground_settles: true,
+            ground_at_edge: true,
             falling_opacity: 1.0,
             walls: (false, false),
             neighbours: (false, false),
@@ -1177,7 +1180,7 @@ impl SnowSimulation {
                 bottom: -layer.bed_depth,
                 occluders: &layer.occluders,
                 drift: layer.drift,
-                ground: li == 0,
+                behind_glass: li == 0 && self.ground_at_edge,
             });
             offset += span;
         }

@@ -254,6 +254,7 @@ impl Screen {
         }
         self.placed = true;
         self.margins = margins;
+        self.simulation.ground_at_edge = margins.2 == 0;
         self.layer.set_margin(margins.0, margins.1, margins.2, margins.3);
         self.layer.commit();
     }

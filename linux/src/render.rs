@@ -269,7 +269,7 @@ impl Gpu {
                     "panel",
                     "wilt",
                     "drift",
-                    "ground",
+                    "behindGlass",
                 ],
             )?;
             let sign = program(
@@ -620,7 +620,7 @@ impl Gpu {
                     gl.uniform_1_f32(pile.location("pileBottom"), layer.bottom);
                     gl.uniform_2_f32(pile.location("origin"), layer.origin.x, layer.origin.y);
                     gl.uniform_1_f32(pile.location("drift"), layer.drift);
-                    gl.uniform_1_f32(pile.location("ground"), if layer.ground { 1.0 } else { 0.0 });
+                    gl.uniform_1_f32(pile.location("behindGlass"), if layer.behind_glass { 1.0 } else { 0.0 });
                     gl.uniform_1_i32(pile.location("heightOffset"), layer.offset as i32);
                     gl.uniform_1_i32(pile.location("occluderCount"), count as i32);
                     if count > 0 {

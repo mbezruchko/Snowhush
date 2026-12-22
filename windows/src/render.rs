@@ -770,7 +770,7 @@ impl Surface {
                     uniforms.pile_bottom = pile.bottom;
                     uniforms.origin = [pile.origin.x, pile.origin.y];
                     uniforms.shake[2] = pile.drift;
-                    uniforms.shake[3] = if pile.ground { 1.0 } else { 0.0 };
+                    uniforms.shake[3] = if pile.behind_glass { 1.0 } else { 0.0 };
                     uniforms.height_offset = pile.offset as i32;
                     uniforms.occluder_count = pile.occluders.len().min(16) as i32;
                     uniforms.occluders[..pile.occluders.len().min(16)].copy_from_slice(&pile.occluders[..pile.occluders.len().min(16)]);

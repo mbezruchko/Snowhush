@@ -32,8 +32,8 @@ uniform vec4 panel;
 uniform float wilt;
 // How far along its window the heap has drifted since it came, as the window's left edge was dragged under it.
 uniform float drift;
-// One for the drift along the bottom of the screen.
-uniform float ground;
+// One for the drift along the very bottom of the display.
+uniform float behindGlass;
 
 in vec2 vLocal;
 
@@ -179,7 +179,7 @@ void main() {
         // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the lumps lie
         // closer together.
         vec2 lying = grain;
-        if (ground > 0.0) lying.y -= 5.0 * exp(-max(smoothDepth, 0.0) / 6.0);
+        if (behindGlass > 0.0) lying.y -= 5.0 * exp(-max(smoothDepth, 0.0) / 6.0);
         float lumps = 0.0;
         if (rough > 0.0) {
             vec3 big = bumps(lying * vec2(0.075, 0.095) + 7.3);
@@ -196,7 +196,7 @@ void main() {
             lumps = (hollow * 0.7 - sunlit * 0.75) * rough * (1.0 - 0.9 * shadowTint.a);
         }
         color = mix(surface, shadow, clamp(shade + lumps + 0.14 * rough, 0.0, mix(1.7, 1.0, shadowTint.a)));
-        if (ground > 0.0) {
+        if (behindGlass > 0.0) {
             // Its front rounds down toward the viewer, out of the light, and behind the glass the screen's frame shades
             // it along the bottom and in the corners.
             float front = smoothstep(0.0, 1.0, smoothDepth / max(level, 14.0));
@@ -210,7 +210,7 @@ void main() {
         // Crystals lying on it: many catch a little light, a few flash now and then.
         float seed = hash(floor(grain * 0.5) + 31.7);
         float crystal = smoothstep(0.93, 1.0, hash(floor(grain * 0.8) + 83.1)) * 0.55 * rough;
-        color = mix(color, vec3(1.0), crystal * (ground > 0.0 ? exp(-smoothDepth / 18.0) : 1.0));
+        color = mix(color, vec3(1.0), crystal * (behindGlass > 0.0 ? exp(-smoothDepth / 18.0) : 1.0));
         if (seed > 0.992) {
             float twinkle = pow(clamp(sin(time * (0.6 + seed * 1.8) + seed * 90.0), 0.0, 1.0), 28.0);
             color = mix(color, vec3(1.0), twinkle * exp(-depth / 7.0));

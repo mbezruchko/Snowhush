@@ -739,6 +739,7 @@ fn sync_screens(
     for screen in &mut result {
         let walls = walls(&screen.monitor, &displays);
         screen.simulation.walls = walls;
+        screen.simulation.ground_at_edge = screen.monitor.rect.bottom == screen.monitor.bounds.bottom;
         screen.simulation.neighbours = (!walls.0, !walls.1);
     }
     result
