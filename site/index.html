@@ -412,11 +412,11 @@ a.menu-item { text-decoration: none; }
 }
 .menu-fold[aria-expanded="true"]::after { transform: translateY(-2px) rotate(135deg); }
 .menu-fold[aria-expanded="true"] [data-summary] { visibility: hidden; }
-.menu-fold [data-summary], .menu-fold [data-value] { margin-left: auto; }
+.menu-fold [data-summary], .menu-fold [data-value], .menu-fold [data-wind] { margin-left: auto; }
 .menu-fold [data-summary] { display: flex; gap: 5px; align-items: center; }
 .menu-fold [data-summary] svg { width: 15px; height: 15px; }
 .menu-slider[hidden] { display: none; }
-.menu-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 2px; padding: 2px 4px 6px; }
+.menu-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px 4px 6px; }
 .menu-tiles[hidden] { display: none; }
 .menu-tile { flex-direction: column; justify-content: center; gap: 6px; height: 54px; padding: 0; font-size: 12px; }
 .menu-tile[aria-checked="true"]::before { content: none; }
@@ -424,6 +424,21 @@ a.menu-item { text-decoration: none; }
 .menu-tile[aria-checked="true"] svg { color: inherit; }
 .menu-tile[aria-checked="false"] span { color: oklch(0.66 0.015 75); }
 .menu-tile[hidden] { display: none; }
+/* Wind folds out a field to drag its arrow over: the farther from the middle, the stronger. */
+.menu-pad { margin: 2px 12px 6px; border-radius: 10px; background: oklch(0.93 0.02 80 / 0.06); box-shadow: inset 0 0 0 1px oklch(0.93 0.02 80 / 0.1); cursor: default; touch-action: none; }
+.menu-pad.dragging { box-shadow: inset 0 0 0 1px currentColor; }
+.menu-pad:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.72 0.1 65 / 0.6); }
+.menu-pad svg { display: block; width: 100%; height: 140px; }
+.menu-shimmer {
+  background: linear-gradient(to right, #ff6bc7, #c773ff, #7394ff, #5cd9ff, #c773ff, #ff6bc7) 0 0 / 140px 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}
+@media (prefers-reduced-motion: no-preference) { .menu-shimmer { animation: shimmer 2.5s linear infinite; } }
+@keyframes shimmer { to { background-position: -140px 0; } }
+.menu-heart { display: flex; gap: 8px; align-items: center; }
+.menu-heart svg { width: 13px; height: 13px; fill: #eb8282; }
 .menu-group { position: relative; }
 .submenu {
   position: absolute;
@@ -729,10 +744,18 @@ a.menu-item { text-decoration: none; }
           </div>
           <button class="menu-item menu-fold" type="button" role="menuitem" aria-expanded="false" aria-controls="menu-surfaces" data-fold><span>Accumulate</span><span class="menu-key" data-summary>All</span></button>
           <div class="menu-tiles" id="menu-surfaces" role="group" aria-label="Accumulate" hidden>
+            <button class="menu-item menu-tile" type="button" role="menuitemcheckbox" data-toggle="wallpaper" aria-checked="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 19 8.5 7.5 15 19Z"/><path d="M12.5 10.5 15.5 5.5 22 19h-3.5"/></svg><span>Wallpaper</span></button>
+            <button class="menu-item menu-tile" type="button" role="menuitemcheckbox" data-toggle="selection" aria-checked="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2.5" stroke-dasharray="3.2 3"/></svg><span>Selection</span></button>
             <button class="menu-item menu-tile" type="button" role="menuitemcheckbox" data-toggle="widgets" aria-checked="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><rect x="7" y="7" width="4.5" height="4.5" rx="1.2" fill="currentColor" stroke="none"/><path d="M7.5 16.5h9"/></svg><span>Widgets</span></button>
             <button class="menu-item menu-tile" type="button" role="menuitemcheckbox" data-toggle="windows" aria-checked="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M2.5 8.5h19"/><circle cx="5.6" cy="6.3" r=".8" fill="currentColor"/><circle cx="8" cy="6.3" r=".8" fill="currentColor"/></svg><span>Windows</span></button>
             <button class="menu-item menu-tile" type="button" role="menuitemcheckbox" data-toggle="dock" aria-checked="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2.5" y="4" width="19" height="16" rx="3.5"/><rect x="6" y="14.5" width="12" height="2.6" rx="1.3" fill="currentColor" stroke="none"/></svg><span>Dock</span></button>
             <button class="menu-item menu-tile" type="button" role="menuitemcheckbox" data-toggle="ground" aria-checked="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4.5 19c1.2-3.6 3.8-5.4 7.5-5.4s6.3 1.8 7.5 5.4" fill="currentColor" fill-opacity=".25"/><path d="M3 19h18"/></svg><span>Ground</span></button>
+          </div>
+          <button class="menu-item menu-fold" type="button" role="menuitem" aria-expanded="false" aria-controls="menu-wind" data-fold><span>Wind</span><span class="menu-key" data-wind>Calm</span></button>
+          <div id="menu-wind" role="group" aria-label="Wind" hidden>
+            <div class="menu-pad" role="slider" tabindex="0" aria-label="Wind" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-wind-pad></div>
+            <button class="menu-item" type="button" role="menuitemcheckbox" data-toggle="windRandom" aria-checked="false">Random</button>
+            <button class="menu-item" type="button" role="menuitem" data-action="windReset" aria-disabled="true">Reset</button>
           </div>
           <div class="menu-group" role="none">
             <button class="menu-item" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-mode">Mode</button>
@@ -745,6 +768,15 @@ a.menu-item { text-decoration: none; }
               <button class="menu-item" type="button" role="menuitemradio" data-mode="blossom" aria-checked="false">Cherry Blossom</button>
               <div class="menu-sep" role="separator"></div>
               <button class="menu-item" type="button" role="menuitemcheckbox" data-toggle="halloween" aria-checked="false">Halloween</button>
+              <button class="menu-item" type="button" role="menuitemcheckbox" data-toggle="newYear" aria-checked="false">New Year</button>
+            </div>
+          </div>
+          <div class="menu-group" role="none">
+            <button class="menu-item" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-fight"><span class="menu-shimmer">Snowball Fight</span></button>
+            <div class="menu submenu" id="menu-fight" role="menu" aria-label="Snowball Fight" hidden>
+              <div class="menu-head" role="presentation">Played in the app</div>
+              <button class="menu-item" type="button" role="menuitem" aria-disabled="true">Invite Friends</button>
+              <button class="menu-item" type="button" role="menuitem" aria-disabled="true">Join from Clipboard</button>
             </div>
           </div>
           <button class="menu-item" type="button" role="menuitem" data-action="clear">Clear Snow</button>
@@ -767,10 +799,10 @@ a.menu-item { text-decoration: none; }
               <button class="menu-item" type="button" role="menuitem">Check for Updates…</button>
             </div>
           </div>
-          <a class="menu-item" role="menuitem" href="https://github.com/sponsors/mbezruchko" target="_blank" rel="noopener">Support Snowhush…</a>
+          <a class="menu-item" role="menuitem" href="https://github.com/sponsors/mbezruchko" target="_blank" rel="noopener"><span class="menu-heart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.2 10.6 20C5.4 15.4 2 12.4 2 8.6 2 5.5 4.4 3.2 7.5 3.2c1.7 0 3.4.8 4.5 2.1 1.1-1.3 2.8-2.1 4.5-2.1 3.1 0 5.5 2.3 5.5 5.4 0 3.8-3.4 6.8-8.6 11.4z"/></svg>Support Snowhush</span></a>
           <button class="menu-item" type="button" role="menuitem" data-action="quit"><span>Quit</span><span class="menu-key">⌘Q</span></button>
         </div>
-        <p class="caption">This menu works. Drag Intensity up, switch the Mode to Autumn Leaves or Rain, or flip Show in Screenshots in Settings and see what a screenshot keeps.</p>
+        <p class="caption">This menu works. Drag Intensity up, turn the Wind, switch the Mode to Autumn Leaves or Rain, or flip Show in Screenshots in Settings and see what a screenshot keeps.</p>
       </aside>
     </div>
     <canvas class="snow" aria-hidden="true"></canvas>

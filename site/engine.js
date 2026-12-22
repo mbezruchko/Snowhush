@@ -4,8 +4,8 @@
 // site-engine/ to engine.wasm and loaded the first time one of them is picked. The simulation works in points, y up;
 // the page is y down, so frames and the pointer are flipped on the way in.
 window.SnowhushEngine = (() => {
-  const SPRITE_FLOATS = 34;
-  const PILE_FLOATS = 72;
+  const SPRITE_FLOATS = 36;
+  const PILE_FLOATS = 73;
   /// The height texture's width; the pile shader wraps its index at the same width.
   const ROW = 4096;
   const COLUMN_WIDTH = 2;
@@ -41,6 +41,7 @@ window.SnowhushEngine = (() => {
     switchTo(modes, calm) { this.w.engine_switch(this.e, mask(modes), calm); }
     blow(calm) { this.w.engine_blow(this.e, calm); }
     intensity(value) { this.w.engine_intensity(this.e, value); }
+    wind(x, y) { this.w.engine_wind(this.e, x, y); }
     opacity(value) { this.w.engine_opacity(this.e, value); }
     accumulates(on) { this.w.engine_accumulates(this.e, on); }
     ground(on) { this.w.engine_ground(this.e, on); }
@@ -72,7 +73,7 @@ window.SnowhushEngine = (() => {
       const piles = [];
       for (let i = 0; i < count; i++) {
         const row = table.subarray(i * PILE_FLOATS, (i + 1) * PILE_FLOATS);
-        piles.push({ offset: row[0], count: row[1], origin: [row[2], row[3]], top: row[4], bottom: row[5], drift: row[6], occluders: row.slice(8, 8 + 4 * row[7]) });
+        piles.push({ offset: row[0], count: row[1], origin: [row[2], row[3]], top: row[4], bottom: row[5], drift: row[6], behindGlass: row[8], occluders: row.slice(9, 9 + 4 * row[7]) });
       }
       return { heights, piles };
     }
@@ -132,10 +133,10 @@ window.SnowhushEngine = (() => {
       gl.bindVertexArray(this.array);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
       // Position, velocity, size, alpha, soft, tint amount, tint, lump, ghost, pose, mood, leaf, spin, rain, drop,
-      // petal: see `Sprite`.
+      // petal with its place and light in a picture: see `Sprite`.
       for (const [location, components, offset] of [
         [0, 2, 0], [1, 2, 8], [2, 1, 16], [3, 1, 20], [4, 1, 24], [5, 1, 28], [6, 3, 32], [7, 1, 44],
-        [8, 4, 48], [9, 4, 64], [10, 2, 80], [11, 3, 88], [12, 2, 100], [13, 2, 108], [14, 4, 116], [15, 1, 132],
+        [8, 4, 48], [9, 4, 64], [10, 2, 80], [11, 3, 88], [12, 2, 100], [13, 2, 108], [14, 4, 116], [15, 3, 132],
       ]) {
         gl.enableVertexAttribArray(location);
         gl.vertexAttribPointer(location, components, gl.FLOAT, false, SPRITE_FLOATS * 4, offset);
@@ -230,6 +231,7 @@ window.SnowhushEngine = (() => {
           gl.uniform1f(p.at('pileBottom'), pile.bottom);
           gl.uniform2f(p.at('origin'), pile.origin[0], pile.origin[1]);
           gl.uniform1f(p.at('drift'), pile.drift);
+          gl.uniform1f(p.at('behindGlass'), pile.behindGlass);
           gl.uniform1i(p.at('heightOffset'), pile.offset);
           gl.uniform1i(p.at('occluderCount'), pile.occluders.length / 4);
           if (pile.occluders.length) gl.uniform4fv(p.at('occluders'), pile.occluders);

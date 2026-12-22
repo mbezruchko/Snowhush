@@ -7,9 +7,12 @@ use std::collections::HashSet;
 use snowhush_core::geometry::{Rect, V2};
 use snowhush_core::simulation::{Mode, PileLayer, SnowSimulation, Sprite, WindowSurface};
 
-/// Floats per pile in the pile table: offset, count, origin x and y, top, bottom, drift, occluder count, then up to
-/// sixteen occluders of four.
-const PILE: usize = 8 + 16 * 4;
+/// Floats per pile in the pile table: offset, count, origin x and y, top, bottom, drift, occluder count, whether it
+/// lies behind the glass, then up to sixteen occluders of four.
+const PILE: usize = 9 + 16 * 4;
+
+/// The page reads the sprites by this many floats (`SPRITE_FLOATS` and the attributes in site/engine.js).
+const _: () = assert!(size_of::<Sprite>() == 36 * 4);
 
 const SHADERS: [&str; 7] = [
     include_str!("../../linux/src/shaders/sprite.vert"),
@@ -22,6 +25,7 @@ const SHADERS: [&str; 7] = [
 ];
 const DROP: &str = include_str!("../../linux/src/shaders/drop.glsl");
 const LEAVES: &str = include_str!("../../linux/src/shaders/leaves.glsl");
+const LITTER: &str = include_str!("../../linux/src/shaders/litter.glsl");
 
 pub struct Engine {
     sim: SnowSimulation,
@@ -83,6 +87,12 @@ pub extern "C" fn engine_intensity(e: *mut Engine, intensity: f32) {
     engine(e).sim.set_intensity(intensity);
 }
 
+/// The menu's wind: x to the right, y up, at most 1 long.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_wind(e: *mut Engine, x: f32, y: f32) {
+    engine(e).sim.set_wind(V2::new(x, y));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_opacity(e: *mut Engine, opacity: f32) {
     engine(e).sim.falling_opacity = opacity;
@@ -136,7 +146,7 @@ pub extern "C" fn engine_step(e: *mut Engine, dt: f32, x: f32, y: f32) {
     engine(e).sim.step(dt, V2::new(x, y));
 }
 
-/// Writes the sprites and returns how many; `engine_sprites_at` says where, 34 floats each.
+/// Writes the sprites and returns how many; `engine_sprites_at` says where, 36 floats each.
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_sprites(e: *mut Engine) -> u32 {
     let engine = engine(e);
@@ -159,7 +169,7 @@ pub extern "C" fn engine_layers(e: *mut Engine) -> u32 {
     engine.piles.clear();
     for pile in &piles {
         let mut row = [0.0; PILE];
-        row[..8].copy_from_slice(&[
+        row[..9].copy_from_slice(&[
             pile.offset as f32,
             pile.count as f32,
             pile.origin.x,
@@ -168,9 +178,10 @@ pub extern "C" fn engine_layers(e: *mut Engine) -> u32 {
             pile.bottom,
             pile.drift,
             pile.occluders.len().min(16) as f32,
+            pile.behind_glass as u32 as f32,
         ]);
         for (k, occluder) in pile.occluders.iter().take(16).enumerate() {
-            row[8 + 4 * k..12 + 4 * k].copy_from_slice(occluder);
+            row[9 + 4 * k..13 + 4 * k].copy_from_slice(occluder);
         }
         engine.piles.extend_from_slice(&row);
     }
@@ -205,12 +216,15 @@ pub extern "C" fn engine_look(e: *mut Engine) -> u32 {
     sim.leafy() as u32 | (sim.blossom() as u32) << 1 | (sim.wilts() as u32) << 2
 }
 
-/// A shader's source, with the drop it includes: sprite, pile, field, glass, each vertex then fragment, field's
+/// A shader's source, with what it includes put in: sprite, pile, field, glass, each vertex then fragment, field's
 /// vertex being the sprite's. Returns its length; `engine_text_at` says where.
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_shader(e: *mut Engine, index: u32) -> u32 {
     let engine = engine(e);
-    engine.shader = SHADERS[(index as usize).min(SHADERS.len() - 1)].replace("#include \"drop.glsl\"", DROP).replace("#include \"leaves.glsl\"", LEAVES);
+    engine.shader = SHADERS[(index as usize).min(SHADERS.len() - 1)]
+        .replace("#include \"drop.glsl\"", DROP)
+        .replace("#include \"leaves.glsl\"", LEAVES)
+        .replace("#include \"litter.glsl\"", LITTER);
     engine.shader.len() as u32
 }
 
