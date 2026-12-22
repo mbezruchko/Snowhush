@@ -392,6 +392,18 @@ private struct Ghost {
     var reach: Int { Int((size * 0.4 / layer.columnWidth).rounded(.up)) }
 }
 
+/// Four sines at once, right to about a hundred thousandth for the angles flakes sway through.
+@inline(__always)
+private func sines(_ angles: SIMD4<Float>) -> SIMD4<Float> {
+    // To within a quarter turn of a multiple of half a turn, every other one of which turns the sine over.
+    let halves = (angles * (1 / .pi)).rounded(.toNearestOrEven)
+    let x = angles - halves * .pi
+    let over = halves - 2 * (halves * 0.5).rounded(.down)
+    let q = x * x
+    let high = q * (q * (q * 2.7557319e-6 - 1.9841270e-4) + 8.3333333e-3)
+    return x * (1 + q * (high - 0.16666667)) * (1 - 2 * over)
+}
+
 private struct RandomSource {
     private var state = UInt64.random(in: 1...UInt64.max)
 
@@ -628,7 +640,17 @@ final class SnowSimulation {
     private var ledgeList: [SnowLayer] = []
     /// Where each ledge starts and how many columns it has, laid out flat for finding the one a flake lands in;
     /// they stay put while the flakes and grains move.
-    private var ledgeSpans: [(x: Float, count: Int)] = []
+    private var ledgeSpans: [Span] = []
+    private struct Span {
+        let x: Float
+        let count: Int
+        /// Nothing lands on it that starts a step below this or ends it above `high`, which most of what falls does:
+        /// that takes a glance, and only the rest is looked up column by column.
+        let low: Float
+        var high: Float
+    }
+    /// The highest the snow along the bottom of the screen reaches.
+    private var groundHigh: Float = 0
     private var layers: [SnowLayer]
     private var heldLayers: [SnowLayer] = []
     private var flakes: [Flake] = []
@@ -804,7 +826,8 @@ final class SnowSimulation {
         for ledge in ledgeList where !ledge.carried { confine(ledge) }
         blow(dt: dt)
         skim(dt: dt)
-        ledgeSpans = ledgeList.map { (x: $0.base.x, count: $0.count) }
+        ledgeSpans = ledgeList.map { Span(x: $0.base.x, count: $0.count, low: $0.previousBaseY - $0.bedDepth, high: $0.base.y + $0.highest) }
+        groundHigh = ground.base.y + ground.highest
         advanceFlakes(dt: dt)
         advanceGrains(dt: dt)
         advanceMotes(dt: dt)
@@ -2389,7 +2412,9 @@ final class SnowSimulation {
     private func landing(x: Float, from: Float, to: Float, here: Bool = true, ground onGround: Bool) -> (layer: SnowLayer, index: Int)? {
         var hit: (layer: SnowLayer, index: Int)?
         var highest = -Float.greatestFiniteMagnitude
-        for (k, span) in ledgeSpans.enumerated() where here {
+        for k in ledgeSpans.indices where here {
+            let span = ledgeSpans[k]
+            guard to <= span.high, from >= span.low else { continue }
             let i = Int(((x - span.x) / columnWidth).rounded(.down))
             guard i >= 0 && i < span.count else { continue }
             let ledge = ledgeList[k]
@@ -2402,9 +2427,18 @@ final class SnowSimulation {
             }
         }
         if let hit { return hit }
-        guard onGround else { return nil }
+        guard onGround, to <= groundHigh else { return nil }
         let i = ground.clampedIndex(at: x)
         return to <= ground.surface(i) ? (ground, i) : nil
+    }
+
+    /// Something lands on `layer`, raising it: for the rest of the step it may reach any height.
+    private func raise(_ layer: SnowLayer) {
+        if layer === ground {
+            groundHigh = .greatestFiniteMagnitude
+        } else if let k = ledgeList.firstIndex(where: { $0 === layer }) {
+            ledgeSpans[k].high = .greatestFiniteMagnitude
+        }
     }
 
     private func advanceFlakes(dt: Float) {
@@ -2491,6 +2525,7 @@ final class SnowSimulation {
                         i -= 1
                         continue
                     }
+                    raise(hit.layer)
                     if snowfallHeld && flake.mass < 1 && hit.layer === ground {
                         snowfallHeld = false
                         snowfallReleased()
@@ -2603,6 +2638,7 @@ final class SnowSimulation {
             } else if !grain.blown, !grain.kind.leafy, grain.velocity.y <= 0, landsOnBorrowed(below: hit, x: grain.position.x, from: previousY, to: grain.position.y, area: grain.area) {
                 removeGrain(i)
             } else if let hit {
+                raise(hit.layer)
                 if grain.lump > 0 {
                     burst(grain, into: hit.layer)
                     heightsChanged = true
@@ -4111,8 +4147,13 @@ final class SnowSimulation {
             let sway = cos(flake.phase) * flake.swayAmount * 0.3
             return SIMD2(flake.velocity.x + sway, flake.velocity.y * (1 + 0.1 * sin(flake.phase * 2)))
         }
+        if flake.leaf == 0 {
+            // Snow and rain are thousands at once: their three waves are worked out together.
+            let waves = sines(SIMD4(flake.phase + .pi / 2, flake.phase * 2.3 + .pi / 2, flake.phase * 1.3, 0))
+            return SIMD2(flake.velocity.x + (waves.x + 0.3 * waves.y) * flake.swayAmount, flake.velocity.y * (1 + 0.12 * waves.z))
+        }
         let sway = (cos(flake.phase) + 0.3 * cos(flake.phase * 2.3)) * flake.swayAmount
-        let flutter = flake.leaf > 0 ? 0.3 + 1.1 * abs(cos(flake.phase)) : 1 + 0.12 * sin(flake.phase * 1.3)
+        let flutter = 0.3 + 1.1 * abs(cos(flake.phase))
         return SIMD2(flake.velocity.x + sway, flake.velocity.y * flutter)
     }
 
