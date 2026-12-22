@@ -93,9 +93,12 @@ const WIND_ROW: f32 = 146.0;
 const WIND_FIELD: f32 = 136.0;
 const WIND_TOP: f32 = 2.0;
 const WIND_HANDLE: f32 = 11.0;
-/// A toggle switch at the end of a row, after the system's.
-const SWITCH_WIDTH: f32 = 40.0;
-const SWITCH_HEIGHT: f32 = 20.0;
+/// The buttons under the pad: their row, the small one's width, the room between the two, and how far the wide one's
+/// icon moves its label over.
+const BUTTONS: f32 = ROW + 4.0;
+const RESET_WIDTH: f32 = 34.0;
+const BUTTON_GAP: f32 = 6.0;
+const BUTTON_ICON: f32 = 22.0;
 /// A row of icons, each over its label, and the least width each takes.
 const ICONS: f32 = 56.0;
 const TILE_WIDTH: f32 = 72.0;
@@ -114,6 +117,8 @@ const TINT_LIGHT: u32 = 0x80F3_F3F3;
 const CHECK: &str = "\u{E73E}";
 const CHEVRON: &str = "\u{E76C}";
 const CHEVRON_DOWN: &str = "\u{E70D}";
+const SHUFFLE: &str = "\u{E8B1}";
+const UNDO: &str = "\u{E7A7}";
 const HEART: &str = "\u{EB52}";
 /// The site's sponsor heart, and how far the label after it moves over.
 const HEART_COLOR: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.92, g: 0.51, b: 0.51, a: 1.0 };
@@ -177,14 +182,15 @@ pub enum Entry {
         wanders: bool,
         shown: bool,
     },
-    /// A row that leaves the menu open, empty while a `Disclosure` above has it folded away: with `switch`, it switches
-    /// something on or off, shown by a toggle switch at its end like the system's; without, it does something. Unlike
-    /// an item's checkmark, neither moves the labels of the rows over.
-    Action {
-        id: u32,
+    /// Under the wind's pad, after the Mac's: a wide button that lets the wind wander, filled while it does, and beside
+    /// it a small one, only an icon, that calms the wind while there is any. Both leave the menu open. Empty while a
+    /// `Disclosure` above has it folded away.
+    WindButtons {
+        random: u32,
         label: String,
-        switch: Option<bool>,
-        enabled: bool,
+        on: bool,
+        reset: u32,
+        can_reset: bool,
         shown: bool,
     },
     Separator,
@@ -244,7 +250,7 @@ impl Entry {
             | Entry::Submenu { label, .. }
             | Entry::Header(label)
             | Entry::Disclosure { label, .. }
-            | Entry::Action { label, .. } => Some(label),
+            | Entry::WindButtons { label, .. } => Some(label),
             Entry::Separator | Entry::Slider { .. } | Entry::Icons { .. } | Entry::Wind { .. } => None,
         }
     }
@@ -253,8 +259,7 @@ impl Entry {
         match self {
             Entry::Item { enabled, .. } => *enabled,
             Entry::Submenu { .. } | Entry::Disclosure { .. } => true,
-            Entry::Icons { shown, .. } | Entry::Slider { shown, .. } | Entry::Wind { shown, .. } => *shown,
-            Entry::Action { enabled, shown, .. } => *enabled && *shown,
+            Entry::Icons { shown, .. } | Entry::Slider { shown, .. } | Entry::Wind { shown, .. } | Entry::WindButtons { shown, .. } => *shown,
             Entry::Separator | Entry::Header(_) => false,
         }
     }
@@ -280,7 +285,13 @@ impl Entry {
                     0.0
                 }
             }
-            Entry::Action { shown: false, .. } => 0.0,
+            Entry::WindButtons { shown, .. } => {
+                if *shown {
+                    BUTTONS
+                } else {
+                    0.0
+                }
+            }
             _ => ROW,
         }
     }
@@ -294,9 +305,11 @@ impl Entry {
         matches!(self, Entry::Slider { .. } | Entry::Wind { .. })
     }
 
+    /// How many things side by side in the row can be chosen, if it is such a row.
     fn tiles(&self) -> usize {
         match self {
             Entry::Icons { tiles, .. } => tiles.len(),
+            Entry::WindButtons { .. } => 2,
             _ => 0,
         }
     }
@@ -407,7 +420,7 @@ struct Panel {
     /// The panel on the screen, in physical pixels.
     frame: RECT,
     hover: Option<usize>,
-    /// The icon lit in a row of them, while that row is.
+    /// The icon or button lit in a row of them, while that row is.
     tile: usize,
     /// The entry of the panel before it that opened it.
     from: usize,
@@ -843,12 +856,13 @@ impl Menu {
                     unsafe { self.layout(summary, 10_000.0)?.GetMetrics(&mut trailing)? };
                     trailing.widthIncludingTrailingWhitespace + 16.0
                 }
-                Entry::Action { switch: Some(_), .. } => SWITCH_WIDTH,
+                Entry::WindButtons { .. } => BUTTON_ICON + BUTTON_GAP + RESET_WIDTH,
                 _ => 0.0,
             };
             widest = widest.max(metrics.widthIncludingTrailingWhitespace + heart + summary);
         }
-        let tiles = entries.iter().map(Entry::tiles).max().unwrap_or(0) as f32 * TILE_WIDTH + 2.0 * PAD;
+        let icons = |entry: &Entry| if let Entry::Icons { tiles, .. } = entry { tiles.len() } else { 0 };
+        let tiles = entries.iter().map(icons).max().unwrap_or(0) as f32 * TILE_WIDTH + 2.0 * PAD;
         let mut tops = Vec::with_capacity(entries.len());
         let mut y = PAD;
         for entry in &entries {
@@ -898,7 +912,7 @@ impl Menu {
         (y < panel.tops[i] + panel.entries[i].height() && panel.entries[i].selectable()).then_some(i)
     }
 
-    /// The icon under a point on the screen, if entry `i` of panel `p` is a row of them.
+    /// The icon or button under a point on the screen, if entry `i` of panel `p` is a row of them.
     fn tile_at(&self, p: usize, i: usize, point: POINT) -> Option<usize> {
         let panel = &self.panels[p];
         let count = panel.entries[i].tiles();
@@ -906,6 +920,9 @@ impl Menu {
             return None;
         }
         let x = (point.x - panel.frame.left) as f32 / self.scale;
+        if matches!(panel.entries[i], Entry::WindButtons { .. }) {
+            return Some((x >= panel.width - panel.label - RESET_WIDTH - BUTTON_GAP / 2.0) as usize);
+        }
         let width = (panel.width - 2.0 * PAD) / count as f32;
         Some((((x - PAD) / width).max(0.0) as usize).min(count - 1))
     }
@@ -1097,13 +1114,21 @@ impl Menu {
                 CLOSED.set(true);
                 false
             }
-            Entry::Disclosure { id, .. } | Entry::Action { id, enabled: true, shown: true, .. } => {
+            Entry::Disclosure { id, .. } => {
                 TOGGLED.set(Some(*id));
                 false
             }
             Entry::Icons { tiles, shown: true } => {
                 if let Some(tile) = tiles.get(self.panels[p].tile) {
                     TOGGLED.set(Some(tile.id));
+                }
+                false
+            }
+            &Entry::WindButtons { random, reset, can_reset, shown: true, .. } => {
+                if self.panels[p].tile == 0 {
+                    TOGGLED.set(Some(random));
+                } else if can_reset {
+                    TOGGLED.set(Some(reset));
                 }
                 false
             }
@@ -1229,7 +1254,9 @@ impl Menu {
             (Some(at), true) => (at + 1) % list.len(),
             (Some(at), false) => (at + list.len() - 1) % list.len(),
         };
-        self.set_hover(p, Some(list[next]))
+        let next = list[next];
+        self.panels[p].tile = 0;
+        self.set_hover(p, Some(next))
     }
 
     /// Draws a panel again and has its window show it.
@@ -1320,20 +1347,11 @@ impl Menu {
                         }
                         continue;
                     }
-                    Entry::Action { label, switch, enabled, shown, .. } => {
-                        if !*shown {
-                            continue;
+                    &Entry::WindButtons { ref label, on, can_reset, shown, .. } => {
+                        if shown {
+                            let lit = (panel.hover == Some(i)).then_some(panel.tile);
+                            self.wind_buttons(target, panel, top, label, on, can_reset, lit)?;
                         }
-                        if *enabled && panel.hover == Some(i) {
-                            let rect = D2D_RECT_F { left: PAD, top, right: panel.width - PAD, bottom: top + ROW };
-                            target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: ROW_RADIUS, radiusY: ROW_RADIUS }, &hover);
-                        }
-                        if let Some(on) = *switch {
-                            self.switch(target, panel, top, on)?;
-                        }
-                        let layout = self.layout(label, panel.width - panel.label - TRAILING / 2.0)?;
-                        let brush = if *enabled { &ink } else { &dim };
-                        target.DrawTextLayout(Vector2 { X: panel.label, Y: top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                         continue;
                     }
                     Entry::Disclosure { label, summary, icons, open, keeps_summary, .. } => {
@@ -1621,27 +1639,50 @@ impl Menu {
         Ok(())
     }
 
-    /// A toggle switch at the end of the row starting at `top`, like the system's: filled with the accent and its knob
-    /// to the right while on, outlined with its knob to the left while off.
-    fn switch(&self, target: &ID2D1RenderTarget, panel: &Panel, top: f32, on: bool) -> Result<()> {
+    /// The buttons under the wind's pad, in the row starting at `top`: the wide one filled with the accent while `on`,
+    /// the small one faint while there is nothing to reset, and the one `lit` brighter.
+    #[allow(clippy::too_many_arguments)]
+    fn wind_buttons(
+        &self,
+        target: &ID2D1RenderTarget,
+        panel: &Panel,
+        top: f32,
+        label: &str,
+        on: bool,
+        can_reset: bool,
+        lit: Option<usize>,
+    ) -> Result<()> {
         let palette = self.palette;
-        let right = panel.width - PAD - 10.0;
-        let y = top + ROW / 2.0;
-        let rect = D2D_RECT_F { left: right - SWITCH_WIDTH, top: y - SWITCH_HEIGHT / 2.0, right, bottom: y + SWITCH_HEIGHT / 2.0 };
-        let radius = SWITCH_HEIGHT / 2.0;
-        let knob = |x: f32| D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: 6.0, radiusY: 6.0 };
+        let ink = |a: f32| D2D1_COLOR_F { a: palette.ink.a * a, ..palette.ink };
+        let (left, right) = (panel.label, panel.width - panel.label);
+        let split = right - RESET_WIDTH;
+        let button = |left: f32, right: f32| D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left, top, right, bottom: top + ROW },
+            radiusX: ROW_RADIUS,
+            radiusY: ROW_RADIUS,
+        };
+        let plain = |lit: bool| ink(if lit { 0.13 } else { 0.07 });
         unsafe {
-            if on {
-                let accent = target.CreateSolidColorBrush(&palette.accent, None)?;
-                let thumb = target.CreateSolidColorBrush(&palette.thumb, None)?;
-                target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &accent);
-                target.FillEllipse(&knob(right - radius), &thumb);
-            } else {
-                let soft = target.CreateSolidColorBrush(&palette.soft, None)?;
-                let inset = D2D_RECT_F { left: rect.left + 0.5, top: rect.top + 0.5, right: rect.right - 0.5, bottom: rect.bottom - 0.5 };
-                target.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: inset, radiusX: radius, radiusY: radius }, &soft, 1.0, None);
-                target.FillEllipse(&knob(rect.left + radius), &soft);
-            }
+            let fill = match on {
+                true => D2D1_COLOR_F { a: if lit == Some(0) { 0.9 } else { 1.0 }, ..palette.accent },
+                false => plain(lit == Some(0)),
+            };
+            target.FillRoundedRectangle(&button(left, split - BUTTON_GAP), &target.CreateSolidColorBrush(&fill, None)?);
+            // On the accent, black on dark menus' pale shade and white on light menus' deep one, as the system has it.
+            let tone = if self.light { 1.0 } else { 0.0 };
+            let words = if on { D2D1_COLOR_F { r: tone, g: tone, b: tone, a: 1.0 } } else { palette.ink };
+            let words = target.CreateSolidColorBrush(&words, None)?;
+            let layout = self.layout(label, split - BUTTON_GAP - left)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics)?;
+            let start = (left + split - BUTTON_GAP - BUTTON_ICON - metrics.widthIncludingTrailingWhitespace) / 2.0;
+            self.glyph(target, SHUFFLE, start + 8.0, top, &words);
+            target.DrawTextLayout(Vector2 { X: start + BUTTON_ICON, Y: top }, &layout, &words, D2D1_DRAW_TEXT_OPTIONS_NONE);
+
+            let fill = target.CreateSolidColorBrush(&plain(can_reset && lit == Some(1)), None)?;
+            target.FillRoundedRectangle(&button(split, right), &fill);
+            let icon = target.CreateSolidColorBrush(if can_reset { &palette.ink } else { &palette.dim }, None)?;
+            self.glyph(target, UNDO, (split + right) / 2.0, top, &icon);
         }
         Ok(())
     }
