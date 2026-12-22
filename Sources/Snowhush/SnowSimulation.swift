@@ -556,7 +556,7 @@ final class SnowSimulation {
     private let maxPowder = 2400
     private let powderAtOnce = 120
     /// Pieces of powder for each square point of snow thrown up.
-    private let powderShare: Float = 0.9
+    private let powderShare: Float = 0.7
     private let gustSweep: Float = 0.6
     private let gustLength: Float = 2.2
     private let gustWind: Float = 1000
@@ -879,8 +879,9 @@ final class SnowSimulation {
         }
         // Only a cursor that actually displaces snow needs the full rate; one passing near it or resting in it changes nothing.
         let pushed = clock - lastWindowMotion < 0.6 || clock - lastCursorPush < 0.3 || gust != nil || !(fireworks?.isEmpty ?? true) || !snowballs.isEmpty || clock - hitAt < 0.6
+        // Nor does powder hanging in the air: what throws it up asks for the rate it needs.
         // The steady trickle off window corners is a few tiny grains at a time; they read fine at the calm rate.
-        let flying = grains.count > 24 || powder.count > 24 || clock < scatteredUntil || abs(slideWind) > 20
+        let flying = grains.count > 24 || clock < scatteredUntil || abs(slideWind) > 20
         if pushed {
             pace = .interactive
         } else if flying {
@@ -2069,6 +2070,8 @@ final class SnowSimulation {
             let seen = ledge.heights.indices.reduce(Float(0)) { $0 + max(ledge.heights[$1] - leafCover, 0) * ledge.blend($1).leaves } * share * columnWidth
             shown = area > 0 ? max(0, seen / leafShown - lyingHere) * leafShown / area : 0
         }
+        // Powder rises all along the window, not only where the snow lets go first.
+        let spare = powderLeft
         var start = 0
         while start < ledge.count {
             let end = min(ledge.count, start + Int(random.range(2, 7)))
@@ -2081,8 +2084,14 @@ final class SnowSimulation {
                 lowest = min(lowest, ledge.floor(i) + h * (1 - share))
                 highest = max(highest, ledge.floor(i) + h)
             }
-            // It comes away in a cloud of its own dust, however gently it lets go.
-            if snow > 0 { dust(snow * 0.6, at: SIMD2((ledge.centerX(start) + ledge.centerX(end - 1)) / 2, lowest), velocity: velocity, spread: SIMD2(Float(end - start), highest - lowest), force: 0.8) }
+            // It comes away in a cloud of its own dust, however gently it lets go, and draws the dust down after it.
+            if snow > 0 {
+                let most = Float(powderAtOnce * 3 * (end - start)) / Float(ledge.count)
+                powderLeft = powderAtOnce
+                dust(snow * 0.6, at: SIMD2((ledge.centerX(start) + ledge.centerX(end - 1)) / 2, lowest), velocity: velocity + SIMD2(0, -420),
+                     spread: SIMD2(Float(end - start) * columnWidth / 2, highest - lowest), force: 0.8, most: most)
+            }
+            powderLeft = 0
             // Only snow holds together in lumps.
             let cohesion = snow > 14 ? random.range(0.4, 0.7) : 0
             for i in start..<end where ledge.heights[i] > 0.05 {
@@ -2103,6 +2112,7 @@ final class SnowSimulation {
             }
             start = end
         }
+        powderLeft = spare
         heightsChanged = true
     }
 
@@ -2331,7 +2341,10 @@ final class SnowSimulation {
             return
         }
         let steps = Int(distance / (cursorRadius * 0.5)) + 1
+        // Each stretch of the way throws up its own share of the powder, or the first would take it all.
+        let spare = powderLeft
         for step in 1...steps {
+            powderLeft = spare * step / steps - spare * (step - 1) / steps
             let position = previous + delta * (Float(step) / Float(steps))
             for layer in touched {
                 carve(layer, at: position, velocity: velocity, travel: distance / Float(steps), final: step == steps)
@@ -2711,11 +2724,13 @@ final class SnowSimulation {
 
     /// Throws up powder where `area` of snow goes off at `velocity`: mostly fine crystals, now and then a wisp of haze.
     /// Snow only pouring off an edge raises none.
-    private func dust(_ area: Float, at position: SIMD2<Float>, velocity: SIMD2<Float>, spread: SIMD2<Float> = SIMD2(2, 2), force: Float? = nil) {
+    private func dust(_ area: Float, at position: SIMD2<Float>, velocity: SIMD2<Float>, spread: SIMD2<Float> = SIMD2(2, 2), force: Float? = nil, most: Float = 10) {
         let speed = simd_length(velocity)
-        let expected = area * powderShare * (force ?? smoothstep(50, 340, speed))
+        // The more of it hangs there already, the less joins it, so there is always some to spare for what comes next.
+        let room = 1 - Float(powder.count) / Float(maxPowder)
+        let expected = min(area * powderShare * (force ?? smoothstep(50, 340, speed)), most) * room
         guard expected > 0, powderLeft > 0, powder.count < maxPowder else { return }
-        let count = min(Int(expected + powderRandom.next()), 24, powderLeft, maxPowder - powder.count)
+        let count = min(Int(expected + powderRandom.next()), powderLeft, maxPowder - powder.count)
         guard count > 0 else { return }
         powderLeft -= count
         // The air stops the lightest at once however hard they are thrown.
@@ -2732,7 +2747,7 @@ final class SnowSimulation {
                 size: haze ? powderRandom.range(12, 30) : 1.4 + 2.6 * fine * fine * fine,
                 alpha: haze ? powderRandom.range(0.07, 0.15) : powderRandom.range(0.6, 1),
                 soft: haze ? 1 : 0.35,
-                life: haze ? powderRandom.range(0.6, 1.3) : powderRandom.range(0.7, 2.3),
+                life: haze ? powderRandom.range(0.6, 1.3) : powderRandom.range(0.6, 1.8),
                 phase: powderRandom.range(0, 2 * .pi)
             ))
         }
@@ -2754,9 +2769,9 @@ final class SnowSimulation {
                 // The smaller, the sooner the air has it, and the slower it sinks.
                 let hold = min(1, dt * (6.5 - min(piece.size, 4)))
                 piece.phase += 3.1 * dt
-                let sway = piece.phase - .pi * (piece.phase * (1 / .pi)).rounded(.down)
-                // A parabola for each half of the wave, which no eye tells from a sine here.
-                let wave = sway * (.pi - sway) * 0.405 * 2 - 1
+                if piece.phase > .pi { piece.phase -= 2 * .pi }
+                // Near enough to a sine: a parabola for each half of the wave.
+                let wave = piece.phase * (.pi - abs(piece.phase)) * 0.405
                 let resting = SIMD2(drift + 26 * wave, -(14 + 13 * min(piece.size, 4)) * lift)
                 piece.velocity += (resting - piece.velocity) * hold
                 piece.position += piece.velocity * dt
