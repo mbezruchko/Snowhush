@@ -36,7 +36,7 @@ struct FogBackdrop {
         let tiny = Wallpaper.Picture(url: picture.url, size: CGSize(width: small(picture.size.width).rounded(.up), height: small(picture.size.height).rounded(.up)),
                                      placement: CGRect(x: small(place.minX), y: small(place.minY), width: small(place.width), height: small(place.height)),
                                      fill: picture.fill, modified: picture.modified, bytes: picture.bytes)
-        guard let shown = Wallpaper.render(tiny), let (glow, tone) = Self.glow(width: shown.width, height: shown.height, pixels: shown.pixels, lift: 0.3, device: device) else { return nil }
+        guard let shown = Wallpaper.render(tiny), let (glow, tone) = Self.glow(width: shown.width, height: shown.height, pixels: shown.pixels, lift: 0.4, device: device) else { return nil }
         self.picture = picture
         self.glow = glow
         self.tone = tone
@@ -395,7 +395,8 @@ final class FogRenderer {
         let banks = banks(amount: frame.amount, height: frame.size.y)
         return Uniforms(
             banks: (banks[0], banks[1], banks[2], banks[3]),
-            thickness: SIMD4<Float>(2.1, 1.7, 1.25, 0.8) * (0.1 + 0.85 * amount) * (backdrop?.relief == nil ? 0.36 : 1),
+            // With nothing in the picture to hide it, as much fog would lie there as a solid bank.
+            thickness: SIMD4<Float>(2.1, 1.7, 1.25, 0.8) * (0.1 + 0.85 * amount) * (backdrop?.relief == nil ? 0.28 : 1),
             // The picture lends the fog its colour already: of the hour's it takes the brightness, and only a hint of the tint.
             light: SIMD4(frame.light * 0.35 + SIMD3(repeating: simd_dot(frame.light, SIMD3(0.2126, 0.7152, 0.0722)) * 0.65), 1),
             haze: backdrop.map { SIMD4($0.haze, $0.relief == nil ? 0 : 1) } ?? .zero,

@@ -603,6 +603,7 @@ final class PictureSnow {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.reading = false
+                    if scene != nil { FogPalette.opened(picture.url) }
                     // Read for a wallpaper the desktop no longer shows, it is dropped, and the one it shows now read.
                     if let desktop, desktop.picture == picture {
                         desktop.read = true

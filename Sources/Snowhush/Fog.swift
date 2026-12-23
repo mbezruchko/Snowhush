@@ -232,12 +232,12 @@ final class Fog {
 
     private func ledges(of simulation: SnowSimulation, dt: Float) -> [FogLedge] {
         var fresh: [ObjectIdentifier: Float] = [:]
-        let ledges = simulation.mistyLedges.prefix(16).map { ledge -> FogLedge in
+        let ledges = simulation.mistyLedges.filter { $0.frame.z - $0.frame.x >= 240 }.prefix(16).map { ledge -> FogLedge in
             let strength = min((gathered[ledge.id] ?? 0) + dt / 2.5, 1)
             fresh[ledge.id] = strength
             // Each window keeps mist of its own as it moves.
             let seed = Float(UInt(bitPattern: ledge.id.hashValue) % 997) / 997
-            return FogLedge(frame: ledge.frame, radius: ledge.radius, strength: strength * strength * (3 - 2 * strength), seed: seed)
+            return FogLedge(frame: ledge.frame, radius: ledge.radius, strength: 0.65 * strength * strength * (3 - 2 * strength), seed: seed)
         }
         gathered = fresh
         return Array(ledges)
@@ -245,7 +245,7 @@ final class Fog {
 }
 
 /// The colours of the wallpaper showing, for the fog while Deep Interaction doesn't read the picture itself.
-private final class FogPalette {
+final class FogPalette {
     private static let reader = DispatchQueue(label: "fog.palette", qos: .utility)
     private let device: MTLDevice
     private(set) var backdrop: FogBackdrop?
@@ -287,10 +287,25 @@ private final class FogPalette {
         }
     }
 
-    /// In folders the system asks the user about first. The fog's colour isn't worth the question: there it stays grey.
+    /// In a folder the system asks the user about first, and that hasn't been answered yet. The fog's colour isn't worth
+    /// the question: there it stays grey.
     private static func guarded(_ url: URL) -> Bool {
+        guard let folder = guardedFolder(of: url) else { return false }
+        return !(UserDefaults.standard.stringArray(forKey: openedKey) ?? []).contains(folder)
+    }
+
+    private static let openedKey = "wallpaperFoldersOpened"
+
+    /// Deep Interaction has read a wallpaper from this folder: the system has let it, and won't ask again.
+    static func opened(_ url: URL) {
+        guard let folder = guardedFolder(of: url) else { return }
+        let known = UserDefaults.standard.stringArray(forKey: openedKey) ?? []
+        if !known.contains(folder) { UserDefaults.standard.set(known + [folder], forKey: openedKey) }
+    }
+
+    private static func guardedFolder(of url: URL) -> String? {
         let path = url.resolvingSymlinksInPath().path, home = NSHomeDirectory()
         return ["/Volumes/", home + "/Desktop/", home + "/Documents/", home + "/Downloads/", home + "/Library/Mobile Documents/", home + "/Library/CloudStorage/"]
-            .contains { path.hasPrefix($0) }
+            .first { path.hasPrefix($0) }
     }
 }
