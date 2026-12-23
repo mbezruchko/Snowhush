@@ -710,7 +710,8 @@
   function snowTile() {
     if (!tile) {
       const image = new Image();
-      image.src = 'assets/snow.webp';
+      // Told apart by its number, as caches keep pictures for a week.
+      image.src = 'assets/snow.webp?v=2';
       tile = image.decode().then(() => image);
     }
     return tile;
