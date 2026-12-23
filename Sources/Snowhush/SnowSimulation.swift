@@ -4583,7 +4583,7 @@ extension SnowSimulation {
     func lend(_ id: CGWindowID, shift: SIMD2<Float>, within area: CGRect) -> BorrowedSnow? {
         guard let ledge = ledges[id], !ledge.isDock else { return nil }
         let base = ledge.base + shift
-        let reach = CGRect(x: CGFloat(base.x), y: CGFloat(base.y - ledge.bedDepth), width: CGFloat(ledge.width), height: CGFloat(ledge.top + 2 + ledge.bedDepth))
+        let reach = CGRect(x: CGFloat(base.x), y: CGFloat(base.y - ledge.bedDepth), width: CGFloat(ledge.width), height: CGFloat(ledge.top + 4 + ledge.bedDepth))
         guard reach.intersects(area) else { return nil }
         var columns = [Float](repeating: 0, count: SnowLayer.rows * ledge.count)
         columns.withUnsafeMutableBufferPointer { ledge.writeSmoothed(into: $0.baseAddress!) }
