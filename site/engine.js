@@ -6,6 +6,10 @@
 window.SnowhushEngine = (() => {
   const SPRITE_FLOATS = 36;
   const PILE_FLOATS = 73;
+  /// The texture unit the page keeps the tile of snow grains on.
+  const SNOW_UNIT = 1;
+  /// How far over the snow's surface its crumbs may stick out, in points.
+  const REACH = 4;
   /// The height texture's width; the pile shader wraps its index at the same width.
   const ROW = 4096;
   const COLUMN_WIDTH = 2;
@@ -223,11 +227,12 @@ window.SnowhushEngine = (() => {
         gl.uniform4fv(p.at('pumpkins'), candles);
         gl.uniform2fv(p.at('shake'), shake);
         gl.uniform1i(p.at('heights'), 0);
+        gl.uniform1i(p.at('snow'), SNOW_UNIT);
         gl.uniform4fv(p.at('panel'), panel);
         gl.uniform1f(p.at('wilt'), wilt);
         for (const pile of piles) {
           gl.uniform1i(p.at('columnCount'), pile.count);
-          gl.uniform1f(p.at('pileTop'), pile.top + 2);
+          gl.uniform1f(p.at('pileTop'), pile.top + REACH);
           gl.uniform1f(p.at('pileBottom'), pile.bottom);
           gl.uniform2f(p.at('origin'), pile.origin[0], pile.origin[1]);
           gl.uniform1f(p.at('drift'), pile.drift);
@@ -268,6 +273,7 @@ window.SnowhushEngine = (() => {
         const s = this.sprite;
         common(s);
         gl.uniform1f(s.at('glass'), field ? 1 : 0);
+        gl.uniform1i(s.at('snow'), SNOW_UNIT);
         gl.uniform4fv(s.at('light'), lit);
         gl.uniform4fv(s.at('shadowTint'), shadowTint);
         gl.uniform4fv(s.at('rim'), rim);

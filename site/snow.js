@@ -328,6 +328,16 @@
     }
   `;
 
+  // The tile of snow grains the drifts are drawn with, assets/snow.webp: at a point of it, how much of the light from the
+  // upper left reaches the snow there, how much of the sky's, and how far a crumb there stands out, in points.
+  const CRUMBS = `
+    uniform highp sampler2D uSnow;
+    vec3 crumbs(vec2 p) {
+      vec3 t = textureLod(uSnow, vec2(p.x, -p.y) / vec2(512.0, 128.0), 0.0).rgb;
+      return vec3(t.r * 1.25, t.g, t.b * 6.0 - 3.0);
+    }
+  `;
+
   const SPRITE_VERTEX = `#version 300 es
     in vec2 aPosition;
     in vec4 aLook;
@@ -374,6 +384,7 @@
     in float vSpin;
     uniform int uNight;
     uniform vec3 uLamp;
+    ${CRUMBS}
     out vec4 outColor;
     void main() {
       vec2 p = gl_PointCoord - 0.5;
@@ -381,9 +392,13 @@
       float d = r * vGrow;
       float shading = 0.0;
       if (vLump > 0.0) {
-        float angle = atan(p.y, p.x) + vSpin;
-        d /= 1.0 + 0.14 * sin(3.0 * angle) + 0.08 * sin(5.0 * angle + vLump * 21.0) + 0.05 * sin(2.0 * angle + vLump * 9.0);
-        shading = clamp(dot(p * 2.0 * vGrow, vec2(0.45, 0.6)), 0.0, 1.0) * 0.4;
+        // A crumb of the drift it came from, six points of the tile across, tumbling.
+        float c = cos(vSpin), s = sin(vSpin);
+        // Point coordinates run down the page, the tile up.
+        vec2 q = vec2(p.x, -p.y) * 2.0 * vGrow;
+        vec3 crumb = crumbs(vec2(c * q.x - s * q.y, s * q.x + c * q.y) * 3.0 + vLump * vec2(487.0, 113.0));
+        d /= 1.0 + clamp(crumb.z * 0.25, -0.2, 0.25);
+        shading = clamp(dot(q, vec2(0.45, -0.6)) * 0.5 + (0.82 - crumb.y) * 0.6 + (0.47 - crumb.x) * 0.3, 0.0, 1.0);
       }
       float a = (1.0 - smoothstep(mix(0.6, 0.0, vSoft), 1.0, d)) * vAlpha;
       vec3 color = mix(vec3(0.965, 0.975, 0.995), vec3(0.62, 0.67, 0.77), clamp(smoothstep(0.35, 1.0, d) * 0.65 + shading, 0.0, 1.0));
@@ -449,27 +464,14 @@
       return fract(p.x * p.y);
     }
 
-    // Evener across the plane than hash(), whose neighbours are alike along the diagonals: relief would show it as streaks.
+    // Evener across the plane than hash(), which comes round again every hundred points or so: glints would show it.
     float scatter(vec2 p) {
       vec3 q = fract(p.xyx * 0.1031);
       q += dot(q, q.yzx + 33.33);
       return fract((q.x + q.y) * q.z);
     }
 
-    // Smooth noise in the plane about zero, from -0.5 to 0.5, and after it how steeply it rises along x and y.
-    vec3 bumps(vec2 p) {
-      vec2 i = floor(p);
-      vec2 f = p - i;
-      vec2 w = f * f * (3.0 - 2.0 * f);
-      vec2 dw = 6.0 * f * (1.0 - f);
-      float a = scatter(i);
-      float b = scatter(i + vec2(1.0, 0.0));
-      float c = scatter(i + vec2(0.0, 1.0));
-      float d = scatter(i + 1.0);
-      float k = a - b - c + d;
-      return vec3(a + (b - a) * w.x + (c - a) * w.y + k * w.x * w.y - 0.5, dw * vec2(b - a + k * w.y, c - a + k * w.x));
-    }
-
+    ${CRUMBS}
     void main() {
       float x = vPoint.x - uOrigin.x;
       float y = uOrigin.y - vPoint.y;
@@ -477,15 +479,20 @@
       float bed = heightAt(1, x);
       vec2 at = vec2(x, y);
       float smoothDepth = level - y;
-      // Snow ends in clumps and single crystals rather than a line. They stick out no more than 2 points, as far as the
-      // quad reaches over the highest snow, and a mere dusting stays whole.
       float rough = smoothstep(1.0, 6.0, level - bed);
-      float depth = smoothDepth;
-      float edge = rough * (1.0 - smoothstep(2.0, 5.0, smoothDepth));
-      if (edge > 0.0) {
-        depth += edge * (1.9 * bumps(vec2(at.x * 0.13, 3.7)).x + 2.1 * bumps(at * 0.5 + 41.3).x);
+      // Crumbs stick out no more than 4 points, as far as the quad reaches over the highest snow.
+      if (smoothDepth < -4.5) discard;
+      vec3 crumb = vec3(0.47, 0.82, 0.0);
+      if (rough > 0.0) {
+        // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the crumbs
+        // lie closer together. A slow sway up and down keeps the tile from being seen to repeat.
+        vec2 lying = at;
+        lying.y += 30.0 * sin(at.x * 0.0043) + (uGlass > 0.0 ? 3.0 * exp(-max(smoothDepth, 0.0) / 6.0) : 0.0);
+        crumb = mix(crumb, crumbs(lying), rough);
       }
-      float coverage = clamp(depth * uScale + 0.5, 0.0, 1.0)
+      // Snow ends in the crumbs themselves rather than a line; a mere dusting stays whole.
+      float depth = smoothDepth + clamp(crumb.z * 1.3, -1.8, 2.2) * (1.0 - smoothstep(1.5, 5.0, smoothDepth));
+      float coverage = clamp(depth * uScale * mix(1.0, 0.65, rough) + 0.5, 0.0, 1.0)
         * clamp((y - bed) * uScale + 0.5, 0.0, 1.0)
         * clamp((level - bed) / 0.75, 0.0, 1.0);
       if (coverage <= 0.0) discard;
@@ -493,45 +500,27 @@
       float slope = (heightAt(0, x + 2.0) - heightAt(0, x - 2.0)) * 0.25;
       float light = dot(normalize(vec2(-slope, 1.0)), normalize(vec2(-0.5, 1.0)));
 
-      vec3 surface = vec3(0.925, 0.94, 0.965);
       vec3 shadow = vec3(0.72, 0.78, 0.88);
-      float shade = (1.0 - exp(-smoothDepth / 30.0)) * 0.32 + (1.0 - light) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
-      // Lumps, smaller lumps on them and grains, lit from the upper left as the drift itself: the sides turned away
-      // and the hollows between them fall into shadow.
-      // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the lumps lie
-      // closer together.
-      vec2 lying = at;
-      if (uGlass > 0.0) lying.y -= 5.0 * exp(-max(smoothDepth, 0.0) / 6.0);
-      float lumps = 0.0;
-      if (rough > 0.0) {
-        vec3 big = bumps(lying * vec2(0.075, 0.095) + 7.3);
-        // Each is laid at its own angle, or the grid they share would show as streaks.
-        mat2 turned = mat2(0.8, 0.6, -0.6, 0.8);
-        mat2 across = mat2(0.28, -0.96, 0.96, 0.28);
-        vec3 small = bumps(turned * lying * 0.19 + 19.1);
-        vec3 fine = bumps(across * lying * 0.43 + 57.9);
-        vec2 rise = big.yz * 1.05 + (small.yz * turned) * 0.6 + (fine.yz * across) * 0.3;
-        vec3 facing = normalize(vec3(-rise, 1.0));
-        float sunlit = dot(facing, vec3(-0.365, 0.73, 0.578)) - 0.578;
-        float hollow = -(big.x * 0.5 + small.x * 0.35 + fine.x * 0.25);
-        lumps = (hollow * 0.7 - sunlit * 0.75) * rough;
-      }
-      vec3 color = mix(surface, shadow, clamp(shade + lumps + 0.14 * rough, 0.0, 1.7));
+      float shade = (1.0 - exp(-max(smoothDepth, 0.0) / 30.0)) * 0.32 + (1.0 - light) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
+      float frame = 0.0;
       if (uGlass > 0.0) {
         // Its front rounds down toward the viewer, out of the light, and behind the glass the screen's frame shades
         // it along the bottom and in the corners.
         float front = smoothstep(0.0, 1.0, smoothDepth / max(level, 14.0));
         float side = min(vPoint.x, uView.x - vPoint.x);
-        float frame = 0.2 * exp(-y / 5.0) + 0.2 * exp(-side / 16.0);
-        color = mix(color, shadow, 0.3 * front * rough) * (1.0 - (0.13 * front + frame) * rough);
+        shade += 0.22 * front * rough;
+        frame = (0.1 * front + 0.2 * exp(-y / 5.0) + 0.2 * exp(-side / 16.0)) * rough;
       }
-      color = mix(color, vec3(0.975, 0.982, 0.995), exp(-max(depth, 0.0) * 0.9) * 0.6);
-      color += (hash(floor(at)) - 0.5) * mix(0.02, 0.05, rough);
+      // The sky lights the hollows cold, the sun the crumbs' upper left sides a little warm, and through the thin crest
+      // it shines right through.
+      vec3 sky = shadow * shadow * vec3(0.72, 0.8, 0.92) * (0.3 + 0.7 * crumb.y) * (1.0 - 0.3 * shade);
+      float sun = crumb.x * (1.0 - 0.9 * shade) + 0.12 * exp(-max(depth, 0.0) / 1.5);
+      vec3 color = min(sqrt(sky + vec3(0.8, 0.735, 0.64) * sun), vec3(1.0)) * (1.0 - frame);
 
-      // Crystals lying on it: many catch a little light, a few flash now and then.
+      // Crystals lying on it: some catch a little light, a few flash now and then.
       float seed = hash(floor(at * 0.5) + 31.7);
-      float crystal = smoothstep(0.93, 1.0, hash(floor(at * 0.8) + 83.1)) * 0.55 * rough;
-      color = mix(color, vec3(1.0), crystal * (uGlass > 0.0 ? exp(-smoothDepth / 18.0) : 1.0));
+      float glint = smoothstep(0.985, 0.996, scatter(floor(at)));
+      color = mix(color, vec3(1.0), glint * (0.35 + 0.65 * clamp(sun * 1.5, 0.0, 1.0)) * rough);
       float twinkle = 0.0;
       if (seed > 0.992) {
         twinkle = pow(clamp(sin(uTime * (0.6 + seed * 1.8) + seed * 90.0), 0.0, 1.0), 28.0) * exp(-depth / 7.0);
@@ -715,6 +704,18 @@
     return { program: p, uniforms };
   }
 
+  const SNOW_UNIT = 1;
+
+  let tile = null;
+  function snowTile() {
+    if (!tile) {
+      const image = new Image();
+      image.src = 'assets/snow.webp';
+      tile = image.decode().then(() => image);
+    }
+    return tile;
+  }
+
   // MARK: - Scene
 
   // One snowy section of the page: flakes, loose grains, a drift along its bottom and a cap on every
@@ -771,6 +772,7 @@
         return;
       }
       this.gl = gl;
+      this.setUpSnow();
       this.spriteBuffer = gl.createBuffer();
       this.spriteVAO = gl.createVertexArray();
       gl.bindVertexArray(this.spriteVAO);
@@ -788,6 +790,31 @@
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    }
+
+    /// The tile of snow grains, on its own texture unit, where the app's simulation finds it too. Smooth snow of the
+    /// same shade stands in until it has loaded.
+    setUpSnow() {
+      const gl = this.gl;
+      const texture = gl.createTexture();
+      const fill = upload => {
+        gl.activeTexture(gl.TEXTURE0 + SNOW_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        upload();
+        gl.activeTexture(gl.TEXTURE0);
+      };
+      fill(() => {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([96, 209, 128, 255]));
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      });
+      snowTile().then(image => fill(() => {
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        // Two pixels to a point, or one, as the page is drawn.
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, (window.devicePixelRatio || 1) < 1.5 ? 1 : 0);
+      })).catch(error => console.warn('Snowhush: smooth snow,', error));
     }
 
     /// Pumpkins in the street's drift and a ghost rising out of it; turned off, the ghost pours back into the drift.
@@ -1567,6 +1594,7 @@
       gl.uniform4fv(u['uCandles[0]'], candles);
       gl.uniform1f(u.uCandleTime, this.time % 1000);
       gl.uniform1i(u.uHeights, 0);
+      gl.uniform1i(u.uSnow, SNOW_UNIT);
       gl.activeTexture(gl.TEXTURE0);
       for (const layer of this.layers) {
         if (layer.top <= 0.05) continue;
@@ -1582,7 +1610,7 @@
         gl.uniform1i(u.uCount, layer.count);
         gl.uniform2f(u.uOrigin, layer.x, layer.y);
         gl.uniform1f(u.uGlass, layer === this.ground ? 1 : 0);
-        gl.uniform4f(u.uRect, layer.x, layer.y - layer.top - 2, layer.x + layer.width, layer.y + layer.bedDepth);
+        gl.uniform4f(u.uRect, layer.x, layer.y - layer.top - 4, layer.x + layer.width, layer.y + layer.bedDepth);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
 
@@ -1616,6 +1644,7 @@
       gl.uniform1f(s.uScale, this.dpr);
       gl.uniform1f(s.uTime, this.time % 1000);
       gl.uniform1i(s.uNight, this.night ? 1 : 0);
+      gl.uniform1i(s.uSnow, SNOW_UNIT);
       gl.uniform3f(s.uLamp, ...lamp);
       gl.uniform4fv(s['uCandles[0]'], candles);
       gl.uniform1f(s.uCandleTime, this.time % 1000);

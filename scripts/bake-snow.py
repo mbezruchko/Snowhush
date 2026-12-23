@@ -1,6 +1,9 @@
 """Bakes the snow's grain: a tile of crumbs heaped on one another, seen from the front, that every drift is drawn with.
 
-    /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P scripts/bake-snow.py -- OUT.png
+    /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P scripts/bake-snow.py -- $PWD/core/assets/snow.png
+    cwebp -lossless -z 9 -near_lossless 0 core/assets/snow.png -o site/assets/snow.webp
+
+The apps carry the first, the site loads the second, a quarter of its size.
 
 The tile repeats both ways. One unit is a point on the screen and a point is two pixels. Red is how much of a light from
 the upper left reaches the snow, 1.25 at most, green how much of the sky's, and blue how far a crumb stands out among those

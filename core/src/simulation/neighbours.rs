@@ -6,6 +6,7 @@
 use super::rain::GlassDrop;
 use super::{COLUMN_WIDTH, Flake, Grain, LyingLeaf, MAX_GRAINS, PileLayer, SnowSimulation, WindowId};
 use crate::geometry::V2;
+use crate::grain::REACH;
 use crate::layer::{Blend, SnowLayer};
 
 /// Takes a point in one display's overlay coordinates to another's: scaled, as displays can differ in how many pixels
@@ -91,7 +92,7 @@ impl Borrowed {
     /// Where its snow can show: left, bottom, right, top.
     pub fn bounds(&self) -> [f32; 4] {
         let width = self.count as f32 * COLUMN_WIDTH;
-        [self.origin.x, self.origin.y + self.bottom, self.origin.x + width, self.origin.y + self.top + 2.0]
+        [self.origin.x, self.origin.y + self.bottom, self.origin.x + width, self.origin.y + self.top + REACH]
     }
 
     pub(super) fn span(&self) -> usize {

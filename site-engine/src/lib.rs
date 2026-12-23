@@ -26,6 +26,7 @@ const SHADERS: [&str; 7] = [
 const DROP: &str = include_str!("../../linux/src/shaders/drop.glsl");
 const LEAVES: &str = include_str!("../../linux/src/shaders/leaves.glsl");
 const LITTER: &str = include_str!("../../linux/src/shaders/litter.glsl");
+const CRUMBS: &str = include_str!("../../linux/src/shaders/crumbs.glsl");
 
 pub struct Engine {
     sim: SnowSimulation,
@@ -224,7 +225,8 @@ pub extern "C" fn engine_shader(e: *mut Engine, index: u32) -> u32 {
     engine.shader = SHADERS[(index as usize).min(SHADERS.len() - 1)]
         .replace("#include \"drop.glsl\"", DROP)
         .replace("#include \"leaves.glsl\"", LEAVES)
-        .replace("#include \"litter.glsl\"", LITTER);
+        .replace("#include \"litter.glsl\"", LITTER)
+        .replace("#include \"crumbs.glsl\"", CRUMBS);
     engine.shader.len() as u32
 }
 

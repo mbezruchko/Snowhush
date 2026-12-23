@@ -26,6 +26,7 @@ use windows::core::{Error, Interface, PCSTR, Result, s};
 use windows_numerics::Matrix3x2;
 
 use snowhush_core::geometry::V2;
+use snowhush_core::grain;
 use snowhush_core::halloween::{PUMPKIN_ASPECT, PUMPKIN_CANDLE};
 use snowhush_core::simulation::{BOUGH_SEGMENTS, COLUMN_WIDTH, PumpkinSprite, SnowSimulation, Sprite, TREE_HEIGHT, TreePiece, spark_pieces};
 
@@ -201,6 +202,9 @@ pub struct Gpu {
     sampler: ID3D11SamplerState,
     /// Clear past the picture's edges, for the pumpkins' glow around them.
     bordered: ID3D11SamplerState,
+    repeating: ID3D11SamplerState,
+    /// The snow's grain, read the first time it is needed.
+    grain: OnceCell<Option<ID3D11ShaderResourceView>>,
     blend: ID3D11BlendState,
     raster: ID3D11RasterizerState,
     /// The same, drawing only within the scissor rect: the glass, around the drops.
@@ -345,6 +349,9 @@ impl Gpu {
             };
             let mut bordered = None;
             device.CreateSamplerState(&bordered_desc, Some(&mut bordered))?;
+            let repeating_desc = D3D11_SAMPLER_DESC { AddressU: D3D11_TEXTURE_ADDRESS_WRAP, AddressV: D3D11_TEXTURE_ADDRESS_WRAP, ..sampler_desc };
+            let mut repeating = None;
+            device.CreateSamplerState(&repeating_desc, Some(&mut repeating))?;
 
             let uniforms = dynamic_buffer(&device, size_of::<Uniforms>(), D3D11_BIND_CONSTANT_BUFFER)?;
             let placement = dynamic_buffer(&device, size_of::<Placement>(), D3D11_BIND_CONSTANT_BUFFER)?;
@@ -382,6 +389,8 @@ impl Gpu {
                 adding: adding.ok_or_else(Error::empty)?,
                 sampler: sampler.ok_or_else(Error::empty)?,
                 bordered: bordered.ok_or_else(Error::empty)?,
+                repeating: repeating.ok_or_else(Error::empty)?,
+                grain: OnceCell::new(),
                 blend: blend.ok_or_else(Error::empty)?,
                 raster: raster.ok_or_else(Error::empty)?,
                 scissored: scissored.ok_or_else(Error::empty)?,
@@ -419,6 +428,11 @@ impl Gpu {
 
     fn make_sign(&self, caption: usize) -> Result<Picture> {
         let picture = halloween::sign_picture(caption)?;
+        Ok((self.still(&picture)?, [picture.width as f32 / SIGN_SCALE, picture.height as f32 / SIGN_SCALE]))
+    }
+
+    /// A picture as it is, without smaller copies.
+    fn still(&self, picture: &halloween::Picture) -> Result<ID3D11ShaderResourceView> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: picture.width,
             Height: picture.height,
@@ -438,7 +452,7 @@ impl Gpu {
             self.device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))?;
             self.device.CreateShaderResourceView(&texture.ok_or_else(Error::empty)?, None, Some(&mut view))?;
         }
-        Ok((view.ok_or_else(Error::empty)?, [picture.width as f32 / SIGN_SCALE, picture.height as f32 / SIGN_SCALE]))
+        view.ok_or_else(Error::empty)
     }
 
     fn pumpkin_pictures(&self) -> Option<&[ID3D11ShaderResourceView; 2]> {
@@ -448,6 +462,22 @@ impl Gpu {
     fn make_pumpkin_pictures(&self) -> Result<[ID3D11ShaderResourceView; 2]> {
         let [shell, face] = halloween::pumpkin_pictures()?;
         Ok([self.mipmapped(&shell)?, self.mipmapped(&face)?])
+    }
+
+    fn grain(&self) -> Option<&ID3D11ShaderResourceView> {
+        self.grain.get_or_init(|| self.make_grain().inspect_err(|error| log!("snow's grain failed: {error}")).ok()).as_ref()
+    }
+
+    /// The snow's grain at a pixel to the point, or its average, smooth snow, should the picture not decode.
+    fn make_grain(&self) -> Result<ID3D11ShaderResourceView> {
+        let (pixels, width, height) = match halloween::decode(grain::PICTURE) {
+            Ok(picture) => grain::halved(&picture.pixels, picture.width as usize, picture.height as usize),
+            Err(error) => {
+                log!("snow's grain failed: {error}");
+                (grain::AVERAGE.to_vec(), 1, 1)
+            }
+        };
+        self.still(&halloween::Picture { pixels, width: width as u32, height: height as u32 })
     }
 
     fn needles(&self) -> Option<&ID3D11ShaderResourceView> {
@@ -764,9 +794,11 @@ impl Surface {
                 context.VSSetShader(&gpu.pile_vertex, None);
                 context.PSSetShader(&gpu.pile_fragment, None);
                 context.PSSetShaderResources(0, Some(&[Some(height_view.clone())]));
+                context.PSSetShaderResources(10, Some(&[gpu.grain().cloned()]));
+                context.PSSetSamplers(3, Some(&[Some(gpu.repeating.clone())]));
                 for pile in &piles {
                     uniforms.column_count = pile.count as i32;
-                    uniforms.pile_top = pile.top + 2.0;
+                    uniforms.pile_top = pile.top + grain::REACH;
                     uniforms.pile_bottom = pile.bottom;
                     uniforms.origin = [pile.origin.x, pile.origin.y];
                     uniforms.shake[2] = pile.drift;
@@ -816,6 +848,8 @@ impl Surface {
                 }
                 context.VSSetShader(&gpu.sprite_vertex, None);
                 context.PSSetShader(&gpu.sprite_fragment, None);
+                context.PSSetShaderResources(10, Some(&[gpu.grain().cloned()]));
+                context.PSSetSamplers(3, Some(&[Some(gpu.repeating.clone())]));
                 context.DrawInstanced(4, sprites as u32, 0, 0);
                 if let Some(((_, field), drops)) = &glass {
                     context.IASetInputLayout(None);

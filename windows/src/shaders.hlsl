@@ -765,6 +765,16 @@ SpriteOut culled() {
 // screen's points from its top left.
 Texture2D<float4> airTexture : register(t9);
 SamplerState airSampler : register(s2);
+// The tile of snow grains from core/assets/snow.png, repeating.
+Texture2D<float4> snow : register(t10);
+SamplerState repeating : register(s3);
+
+// The tile at a point of it: how much of the light from the upper left reaches the snow there, about 0.47 on the whole,
+// how much of the sky's, about 0.82, and how far a crumb there stands out, in points.
+float3 crumbs(float2 p) {
+    float3 t = snow.SampleLevel(repeating, float2(p.x, -p.y) / float2(512.0, 128.0), 0.0).rgb;
+    return float3(t.r * 1.25, t.g, t.b * 6.0 - 3.0);
+}
 
 SpriteOut spriteVertex(SpriteIn s) {
     float2 corner = float2(float(s.vid & 1), float(s.vid >> 1));
@@ -996,9 +1006,13 @@ float4 spriteFragment(SpriteOut i) : SV_Target {
     float r = length(d) / max(i.radius, 0.001);
     float shading = 0.0;
     if (i.lump > 0.0) {
-        float angle = atan2(d.y, d.x) + i.spin;
-        r /= 1.0 + 0.14 * sin(3.0 * angle) + 0.08 * sin(5.0 * angle + i.lump * 21.0) + 0.05 * sin(2.0 * angle + i.lump * 9.0);
-        shading = saturate(dot(d / max(i.radius, 0.001), float2(0.45, -0.6))) * 0.4;
+        // A crumb of the drift it came from, six points of the tile across, tumbling.
+        float c = cos(i.spin);
+        float s = sin(i.spin);
+        float2 q = d / max(i.radius, 0.001);
+        float3 crumb = crumbs(float2(c * q.x - s * q.y, s * q.x + c * q.y) * 3.0 + i.lump * float2(487.0, 113.0));
+        r /= 1.0 + clamp(crumb.z * 0.25, -0.2, 0.25);
+        shading = clamp(dot(q, float2(0.45, -0.6)) * 0.5 + (0.82 - crumb.y) * 0.6 + (0.47 - crumb.x) * 0.3, 0.0, 1.0);
     }
     // Brighter at the head, where the flake is now, than at the tail, where it was.
     float head = span > 0.0 ? 0.15 + 0.85 * pow(t * 0.5 + 0.5, 1.5) : 1.0;
@@ -1123,25 +1137,11 @@ float heightAt(int start, float x) {
     return lerp(heights[start + i], heights[start + j], saturate(f - base));
 }
 
-// Evener across the plane than `hash`, whose neighbours are alike along the diagonals: relief would show it as streaks.
+// Evener across the plane than `hash`, which comes round again every hundred points or so: glints would show it.
 float scatter(float2 p) {
     float3 q = frac(p.xyx * 0.1031);
     q += dot(q, q.yzx + 33.33);
     return frac((q.x + q.y) * q.z);
-}
-
-// Smooth noise in the plane about zero, from -0.5 to 0.5, and after it how steeply it rises along x and y.
-float3 bumps(float2 p) {
-    float2 i = floor(p);
-    float2 f = p - i;
-    float2 w = f * f * (3.0 - 2.0 * f);
-    float2 dw = 6.0 * f * (1.0 - f);
-    float a = scatter(i);
-    float b = scatter(i + float2(1.0, 0.0));
-    float c = scatter(i + float2(0.0, 1.0));
-    float d = scatter(i + 1.0);
-    float k = a - b - c + d;
-    return float3(a + (b - a) * w.x + (c - a) * w.y + k * w.x * w.y - 0.5, dw * float2(b - a + k * w.y, c - a + k * w.x));
 }
 
 float4 pileFragment(PileOut i) : SV_Target {
@@ -1167,15 +1167,20 @@ float4 pileFragment(PileOut i) : SV_Target {
         level += (smoothNoise(grain.x * 0.4) - 0.5) * 2.4 * saturate((level - bed) / 4.0) * leaves;
     }
     float smoothDepth = level - i.local.y;
-    // Snow ends in clumps and single crystals rather than a line. They stick out no more than 2 points, as far as the
-    // quad reaches over the highest snow, and a mere dusting stays whole.
     float rough = (1.0 - leaves) * smoothstep(1.0, 6.0, level - bed);
-    float depth = smoothDepth;
-    float edge = rough * (1.0 - smoothstep(2.0, 5.0, smoothDepth));
-    if (edge > 0.0) {
-        depth += edge * (1.9 * bumps(float2(grain.x * 0.13, 3.7)).x + 2.1 * bumps(grain * 0.5 + 41.3).x);
+    // Crumbs stick out no more than 4 points, as far as the quad reaches over the highest snow.
+    if (smoothDepth < -4.5) discard;
+    float3 crumb = float3(0.47, 0.82, 0.0);
+    [branch] if (rough > 0.0) {
+        // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the crumbs
+        // lie closer together. A slow sway up and down keeps the tile from being seen to repeat.
+        float2 lying = grain;
+        lying.y += 30.0 * sin(grain.x * 0.0043) + (shake.w > 0.0 ? 3.0 * exp(-max(smoothDepth, 0.0) / 6.0) : 0.0);
+        crumb = lerp(crumb, crumbs(lying), rough);
     }
-    float coverage = saturate(depth * scale + 0.5)
+    // Snow ends in the crumbs themselves rather than a line; a mere dusting stays whole.
+    float depth = smoothDepth + clamp(crumb.z * 1.3, -1.8, 2.2) * (1.0 - smoothstep(1.5, 5.0, smoothDepth));
+    float coverage = saturate(depth * scale * lerp(1.0, 0.65, rough) + 0.5)
         * saturate((i.local.y - bed) * scale + 0.5)
         * saturate((level - bed) / 0.75);
     if (coverage <= 0.0) discard;
@@ -1186,45 +1191,28 @@ float4 pileFragment(PileOut i) : SV_Target {
     float3 color = float3(0.0, 0.0, 0.0);
     [branch] if (leaves < 1.0) {
         float3 shadow = lerp(float3(0.72, 0.78, 0.88), shadowTint.rgb, shadowTint.a);
-        float3 surface = lerp(float3(0.925, 0.94, 0.965), min(shadowTint.rgb * 1.18, float3(1.0, 1.0, 1.0)), shadowTint.a * 0.2);
-        float shade = (1.0 - exp(-smoothDepth / 30.0)) * 0.32 + (1.0 - lit) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
-        // Lumps, smaller lumps on them and grains, lit from the upper left as the drift itself: the sides turned away
-        // and the hollows between them fall into shadow.
-        // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the lumps lie
-        // closer together.
-        float2 lying = grain;
-        if (shake.w > 0.0) lying.y -= 5.0 * exp(-max(smoothDepth, 0.0) / 6.0);
-        float lumps = 0.0;
-        if (rough > 0.0) {
-            float3 big = bumps(lying * float2(0.075, 0.095) + 7.3);
-            // Each is laid at its own angle, or the grid they share would show as streaks.
-            float2x2 turned = float2x2(0.8, -0.6, 0.6, 0.8);
-            float2x2 across = float2x2(0.28, 0.96, -0.96, 0.28);
-            float3 small = bumps(mul(turned, lying) * 0.19 + 19.1);
-            float3 fine = bumps(mul(across, lying) * 0.43 + 57.9);
-            float2 rise = big.yz * 1.05 + (mul(small.yz, turned)) * 0.6 + (mul(fine.yz, across)) * 0.3;
-            float3 facing = normalize(float3(-rise, 1.0));
-            float sunlit = dot(facing, float3(-0.365, 0.73, 0.578)) - 0.578;
-            float hollow = -(big.x * 0.5 + small.x * 0.35 + fine.x * 0.25);
-            // The further the shadows lean toward a colour, the gentler, or white snow would look stained with it.
-            lumps = (hollow * 0.7 - sunlit * 0.75) * rough * (1.0 - 0.9 * shadowTint.a);
-        }
-        color = lerp(surface, shadow, clamp(shade + lumps + 0.14 * rough, 0.0, lerp(1.7, 1.0, shadowTint.a)));
+        float shade = (1.0 - exp(-max(smoothDepth, 0.0) / 30.0)) * 0.32 + (1.0 - lit) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
+        float frame = 0.0;
         if (shake.w > 0.0) {
             // Its front rounds down toward the viewer, out of the light, and behind the glass the screen's frame shades
             // it along the bottom and in the corners.
             float front = smoothstep(0.0, 1.0, smoothDepth / max(level, 14.0));
             float side = min(world.x, viewSize.x - world.x);
-            float frame = 0.2 * exp(-i.local.y / 5.0) + 0.2 * exp(-side / 16.0);
-            color = lerp(color, shadow, 0.3 * front * rough) * (1.0 - (0.13 * front + frame) * rough);
+            shade += 0.22 * front * rough;
+            frame = (0.1 * front + 0.2 * exp(-i.local.y / 5.0) + 0.2 * exp(-side / 16.0)) * rough;
         }
-        color = lerp(color, float3(0.975, 0.982, 0.995), exp(-max(depth, 0.0) * 0.9) * 0.6);
-        color += (hash(floor(grain)) - 0.5) * lerp(0.02, 0.05, rough);
+        // The further the shadows lean toward a colour, the gentler, or white snow would look stained with it.
+        float2 reached = lerp(crumb.xy, float2(0.47, 0.82), 0.5 * shadowTint.a);
+        // The sky lights the hollows cold, the sun the crumbs' upper left sides a little warm, and through the thin crest
+        // it shines right through.
+        float3 sky = shadow * shadow * lerp(float3(0.72, 0.8, 0.92), float3(0.86, 0.86, 0.86), shadowTint.a) * (0.3 + 0.7 * reached.y) * (1.0 - 0.3 * shade);
+        float sun = reached.x * (1.0 - 0.9 * shade) + 0.12 * exp(-max(depth, 0.0) / 1.5);
+        color = min(sqrt(sky + lerp(float3(0.8, 0.735, 0.64), float3(0.76, 0.76, 0.76), shadowTint.a) * sun), float3(1.0, 1.0, 1.0)) * (1.0 - frame);
 
-        // Crystals lying on it: many catch a little light, a few flash now and then.
+        // Crystals lying on it: some catch a little light, a few flash now and then.
         float seed = hash(floor(grain * 0.5) + 31.7);
-        float crystal = smoothstep(0.93, 1.0, hash(floor(grain * 0.8) + 83.1)) * 0.55 * rough;
-        color = lerp(color, float3(1.0, 1.0, 1.0), crystal * (shake.w > 0.0 ? exp(-smoothDepth / 18.0) : 1.0));
+        float glint = smoothstep(0.985, 0.996, scatter(floor(grain)));
+        color = lerp(color, float3(1.0, 1.0, 1.0), glint * (0.35 + 0.65 * clamp(sun * 1.5, 0.0, 1.0)) * rough);
         if (seed > 0.992) {
             float twinkle = pow(saturate(sin(time * (0.6 + seed * 1.8) + seed * 90.0)), 28.0);
             color = lerp(color, float3(1.0, 1.0, 1.0), twinkle * exp(-depth / 7.0));

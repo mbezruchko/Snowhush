@@ -1126,11 +1126,12 @@ fragment float4 spriteFragment(SpriteVaryings v [[stage_in]], float2 coord [[poi
     float r = length(d) / max(in.radius, 0.001);
     float shading = 0.0;
     if (in.lump > 0.0) {
-        // A crumb of the drift it came from, tumbling.
+        // A crumb of the drift it came from, six points of the tile across, tumbling.
         float c = cos(in.spin), s = sin(in.spin);
-        float3 crumb = crumbs(tile, float2(c * d.x - s * d.y, s * d.x + c * d.y) / u.scale + in.lump * float2(487.0, 113.0));
-        r /= 1.0 + clamp(crumb.z * 0.4, -0.4, 0.3);
-        shading = saturate(dot(d / max(in.radius, 0.001), float2(0.45, -0.6)) * 0.5 + (0.82 - crumb.y) * 0.9 + (0.47 - crumb.x) * 0.35);
+        float2 q = d / max(in.radius, 0.001);
+        float3 crumb = crumbs(tile, float2(c * q.x - s * q.y, s * q.x + c * q.y) * 3.0 + in.lump * float2(487.0, 113.0));
+        r /= 1.0 + clamp(crumb.z * 0.25, -0.2, 0.25);
+        shading = saturate(dot(q, float2(0.45, -0.6)) * 0.5 + (0.82 - crumb.y) * 0.6 + (0.47 - crumb.x) * 0.3);
     }
     // Brighter at the head, where the flake is now, than at the tail, where it was.
     float head = span > 0.0 ? 0.15 + 0.85 * pow(t * 0.5 + 0.5, 1.5) : 1.0;

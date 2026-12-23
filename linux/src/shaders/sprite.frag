@@ -524,6 +524,8 @@ vec4 hangingAt(vec2 p) {
 
 #include "drop.glsl"
 
+#include "crumbs.glsl"
+
 // A drop on the glass works as a little lens: darker toward its rim, most of all along its foot, where it bends the
 // light from above into a bright crescent, and a glint near its top. Its head leads, at `head`; the tail it draws out
 // behind it as it runs, `run` long along `axis`, narrows away.
@@ -644,9 +646,13 @@ void main() {
     float r = length(d) / max(vRadius, 0.001);
     float shading = 0.0;
     if (vLump > 0.0) {
-        float angle = atan(d.y, d.x) + vSpin;
-        r /= 1.0 + 0.14 * sin(3.0 * angle) + 0.08 * sin(5.0 * angle + vLump * 21.0) + 0.05 * sin(2.0 * angle + vLump * 9.0);
-        shading = clamp(dot(d / max(vRadius, 0.001), vec2(0.45, -0.6)), 0.0, 1.0) * 0.4;
+        // A crumb of the drift it came from, six points of the tile across, tumbling.
+        float c = cos(vSpin);
+        float s = sin(vSpin);
+        vec2 q = d / max(vRadius, 0.001);
+        vec3 crumb = crumbs(vec2(c * q.x - s * q.y, s * q.x + c * q.y) * 3.0 + vLump * vec2(487.0, 113.0));
+        r /= 1.0 + clamp(crumb.z * 0.25, -0.2, 0.25);
+        shading = clamp(dot(q, vec2(0.45, -0.6)) * 0.5 + (0.82 - crumb.y) * 0.6 + (0.47 - crumb.x) * 0.3, 0.0, 1.0);
     }
     // Brighter at the head, where the flake is now, than at the tail, where it was.
     float head = span > 0.0 ? 0.15 + 0.85 * pow(t * 0.5 + 0.5, 1.5) : 1.0;
