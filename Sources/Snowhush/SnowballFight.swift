@@ -49,6 +49,8 @@ final class SnowballFight {
     private static let botID = "bot"
     private weak var window: PictureWindow?
     private var ground: SnowmanGround?
+    /// Some snowman was in motion when last stepped, in plain view.
+    private(set) var moving = false
     private var steppedAt: Double = 0
     private var monitor: Any?
     private var observer: NSObjectProtocol?
@@ -319,6 +321,7 @@ final class SnowballFight {
     func step(now: Double, relief: MTLTexture, screen: SIMD2<Float>, scale: CGFloat, covers: [SIMD4<Float>], visible: Bool) {
         let dt = steppedAt > 0 ? Float(min(now - steppedAt, 0.05)) : 1.0 / 60
         steppedAt = now
+        moving = false
         guard let simulation else { return }
         if let back = botBackAt, now >= back, let bot = figures[Self.botID]?.bot {
             botBackAt = nil
@@ -348,6 +351,7 @@ final class SnowballFight {
             for (point, size) in figure.bot.takeBursts() {
                 simulation.crumble(at: point, floor: figure.bot.foot.y, near: figure.bot.near, size: size)
             }
+            if moved && visible { moving = true }
             // In a window not seen he is drawn once it is.
             if !visible {
                 figure.drawn = false

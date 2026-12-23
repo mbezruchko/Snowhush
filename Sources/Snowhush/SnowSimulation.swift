@@ -6,6 +6,8 @@ import simd
 /// What falls: snow, autumn leaves, rain or cherry blossom petals.
 enum Mode: Int, CaseIterable {
     case snow, autumn, rain, blossom
+    /// Hangs in the wallpaper instead of falling, and mixes with whatever falls.
+    case fog
 
     /// Falls as leaves and heaps up as they do: autumn's, or cherry blossom petals.
     var leafy: Bool { self == .autumn || self == .blossom }
@@ -743,7 +745,7 @@ final class SnowSimulation {
         didSet {
             guard modes != oldValue else { return }
             updateTarget()
-            if !Set(oldValue).isSubset(of: modes) {
+            if !Set(Self.falling(oldValue)).isSubset(of: fallingKinds) {
                 lying.removeAll()
                 flakes = flakes.prefix(targetFlakes).map { makeFlake(kind: pickKind(), y: $0.position.y) }
             }
@@ -754,6 +756,25 @@ final class SnowSimulation {
     /// All that heaps up is leaves: autumn's, cherry blossom petals or both.
     var leafy: Bool { modes.contains(where: \.leafy) && !modes.contains(.snow) }
     var raining: Bool { modes.contains(.rain) }
+    /// What of `modes` falls: all but the fog.
+    private var fallingKinds: [Mode] { Self.falling(modes) }
+    private static func falling(_ modes: [Mode]) -> [Mode] { modes.filter { $0 != .fog } }
+    /// How far the fog has come in, from none to all of it.
+    private(set) var fog: Float = 0
+    /// There is to be fog; already while the screen clears for it.
+    private var foggy: Bool { intensity > 0 && !snowfallHeld && (nextMode ?? modes).contains(.fog) }
+    /// How fast the wind carries the fog, in points a second.
+    var fogWind: SIMD2<Float> { SIMD2(breeze() * 0.8 + slideWind * 0.5 + gustSpeed() * 0.35, wind.y * 12) }
+    /// Nothing but the fog shows: the overlay the rest is drawn in can go without its frames.
+    var onlyFog: Bool { fog > 0 && bare && fallingKinds.isEmpty }
+    /// The windows and the Dock mist can lie on, by the snow's ledge there: the frame of each, left, bottom, right, top,
+    /// and how round its corners are.
+    var mistyLedges: [(id: ObjectIdentifier, frame: SIMD4<Float>, radius: Float)] {
+        guard accumulates else { return [] }
+        return ledgeList.filter { $0.visible.contains(true) }.map {
+            (ObjectIdentifier($0), SIMD4($0.origin.x - ledgeInset, $0.origin.y - $0.face, $0.right + ledgeInset, $0.origin.y), $0.corner.radius)
+        }
+    }
     private var restyled = false
     /// The modes waiting for the gust to clear the screen, so one kind never turns into the other in sight.
     private var nextMode: [Mode]?
@@ -804,9 +825,11 @@ final class SnowSimulation {
     var pileTop: Float { ground.top }
     var hasSnow: Bool { !lying.isEmpty || layers.contains { $0.top > 0.5 } }
     /// Nothing falls, lies, waits for its window or haunts, and nothing will until the snow is stirred.
-    var isEmpty: Bool {
-        intensity <= 0 && !halloween && tree == nil && flakes.isEmpty && grains.isEmpty && motes.isEmpty && powder.isEmpty && ghosts.isEmpty
-            && fallingSigns.isEmpty && snowballs.isEmpty && pictureBalls.isEmpty && !keepsAwake && gust == nil && !dormant.values.contains { $0.ledge.top > 0 }
+    var isEmpty: Bool { bare && !keepsAwake && intensity <= 0 && fog <= 0 }
+    /// Nothing falls, lies, waits for its window or haunts, whatever is on its way.
+    private var bare: Bool {
+        !halloween && tree == nil && flakes.isEmpty && grains.isEmpty && motes.isEmpty && powder.isEmpty && ghosts.isEmpty
+            && fallingSigns.isEmpty && snowballs.isEmpty && pictureBalls.isEmpty && gust == nil && !dormant.values.contains { $0.ledge.top > 0 }
             && parking.isEmpty && lying.isEmpty && nextMode == nil
             && splashes.isEmpty && glassDrops.isEmpty && !wet
             && !layers.contains { $0.top > 0 } && !pictureThaws
@@ -865,6 +888,8 @@ final class SnowSimulation {
             nextMode = nil
             modes = next
         }
+        // It takes a while to gather, and thins away quicker.
+        fog = foggy ? min(fog + dt / 6, 1) : max(fog - dt / 2.5, 0)
         spawnFlakes()
         if halloween { settlePumpkins(dt: dt) }
         if let tree {
@@ -3366,7 +3391,13 @@ final class SnowSimulation {
     private func recycle(_ i: Int) {
         let was = flakes[i].kind
         // One of a kind no longer falling, such as a scattered window's, comes back as one that does.
-        let kind = modes.contains(was) ? was : modes[0]
+        let kinds = fallingKinds
+        guard let first = kinds.first else {
+            removeFlake(i)
+            airborne[was.rawValue] -= 1
+            return
+        }
+        let kind = kinds.contains(was) ? was : first
         if !holding && random.range(0, Float(airborne[kind.rawValue])) < Float(targets[kind.rawValue]) {
             flakes[i] = makeFlake(kind: kind, y: height + random.range(4, 40))
             airborne[was.rawValue] -= 1
@@ -3385,13 +3416,14 @@ final class SnowSimulation {
 
     /// Of the kinds falling, one picked in proportion to how many of each should be.
     private func pickKind() -> Mode {
-        guard modes.count > 1, targetFlakes > 0 else { return modes[0] }
+        let kinds = fallingKinds
+        guard kinds.count > 1, targetFlakes > 0 else { return kinds.first ?? .snow }
         var pick = random.next() * Float(targetFlakes)
-        for mode in modes {
+        for mode in kinds {
             pick -= Float(targets[mode.rawValue])
             if pick < 0 { return mode }
         }
-        return modes[modes.count - 1]
+        return kinds[kinds.count - 1]
     }
 
     private func removeFlake(_ i: Int) {
@@ -3403,9 +3435,10 @@ final class SnowSimulation {
     /// the new rate from the first frame, and a heavier snowfall comes down the screen as a front. No new snow falls
     /// until a gust has carried off the last flake, then the snowfall starts again from the top.
     private func spawnFlakes() {
-        guard flakes.count < targetFlakes || modes.count > 1, !holding else { return }
+        let kinds = fallingKinds
+        guard flakes.count < targetFlakes || kinds.count > 1, !holding else { return }
         let counts = kindCounts()
-        for mode in modes where counts[mode.rawValue] < targets[mode.rawValue] {
+        for mode in kinds where counts[mode.rawValue] < targets[mode.rawValue] {
             for _ in counts[mode.rawValue]..<targets[mode.rawValue] {
                 flakes.append(makeFlake(kind: mode, y: height + random.range(0, height)))
             }
@@ -4055,7 +4088,7 @@ final class SnowSimulation {
             nextMode = modes
             return
         }
-        if Set(self.modes).isSubset(of: modes) {
+        if Set(fallingKinds).isSubset(of: Self.falling(modes)) {
             self.modes = modes
             return
         }
@@ -4464,8 +4497,9 @@ final class SnowSimulation {
     private func settle(dt: Float) {
         // Melting nearly keeps pace with the snowfall, so heavier snowfall builds drifts only a little higher, and the
         // far sparser leaves wither as slowly.
-        let heaping = modes.filter { $0 != .rain }.reduce(Float(0)) { $0 + share(of: $1) } / Float(modes.count)
-        let falling = Self.flakesPerMegapoint(intensity) * density * (modes == [.rain] ? 1 : heaping)
+        let kinds = fallingKinds
+        let heaping = kinds.filter { $0 != .rain }.reduce(Float(0)) { $0 + share(of: $1) } / Float(max(kinds.count, 1))
+        let falling = Self.flakesPerMegapoint(intensity) * density * (kinds == [.rain] ? 1 : heaping)
         let meltPace = falling > 0 ? pow(falling / thawBalance, thawExponent) : 1
         for ledge in ledgeList { ledge.outside = (outside(of: ledge, left: true), outside(of: ledge, left: false)) }
         for layer in layers {
@@ -4495,7 +4529,8 @@ final class SnowSimulation {
     private func updateTarget() {
         let falling = snowfallHeld ? 0 : Self.flakesPerMegapoint(intensity) * density * width * height / 1_000_000
         targets = targets.map { _ in 0 }
-        for mode in modes { targets[mode.rawValue] = Int(falling * share(of: mode) / Float(modes.count)) }
+        let kinds = fallingKinds
+        for mode in kinds { targets[mode.rawValue] = Int(falling * share(of: mode) / Float(kinds.count)) }
         targetFlakes = targets.reduce(0, +)
     }
 

@@ -14,6 +14,23 @@ final class ScreenSnow {
     private let light = SceneLight()
     /// The snow lying in the wallpaper, in windows of its own at the desktop's level.
     let picture: PictureSnow?
+    /// The fog, while there is any.
+    private var fog: Fog?
+    private let device: MTLDevice
+    /// The overlays' windows, which come and go together.
+    private var overlays: [OverlayWindow] { [window, dock.window] + (fog?.windows ?? []) }
+    var behindWindows = false {
+        didSet {
+            window.behindWindows = behindWindows
+            fog?.behindWindows = behindWindows
+        }
+    }
+    var showsInScreenshots = false {
+        didSet {
+            for overlay in overlays { overlay.showsInScreenshots = showsInScreenshots }
+            picture?.showsInScreenshots = showsInScreenshots
+        }
+    }
     private(set) var screen: NSScreen
     /// Awake and showing; at rest with nothing to draw, the view may still be paused.
     private var active = true
@@ -124,20 +141,17 @@ final class ScreenSnow {
             return nil
         }
         self.displayID = displayID
+        self.device = device
         self.displays = displays
         tracker = WindowTracker(displays: displays)
         self.screen = screen
         self.simulation = simulation
         self.renderer = renderer
         window = OverlayWindow(screen: screen)
-        window.behindWindows = Preferences.behindWindows
-        window.showsInScreenshots = Preferences.showInScreenshots
         overFullScreen = Preferences.showOverFullScreen
         dock = DockOverlay(screen: screen, device: device)
-        dock.window.showsInScreenshots = Preferences.showInScreenshots
         renderer.dockOverlay = dock
         picture = PictureSnow(screen: screen, device: device, simulation: simulation)
-        picture?.showsInScreenshots = Preferences.showInScreenshots
         view = Self.makeView(device: device, size: screen.frame.size)
         treeView = TreeView(device: device)
         renderer.treeView = treeView
@@ -171,6 +185,7 @@ final class ScreenSnow {
         renderer.stepped = { [unowned self] in
             displays.pass(from: self)
             picture?.stepFight()
+            stepFog()
         }
         renderer.sceneLight = { [unowned self] now in
             light.update(screen: self.screen, now: now)
@@ -179,6 +194,11 @@ final class ScreenSnow {
         renderer.rest = { [unowned self] in
             view.isPaused = true
             self.renderer.releaseFrames(of: view)
+        }
+        // A snowman walking in the wallpaper is stepped with it, and by the bottom edge the Dock may come out any moment.
+        renderer.fogRate = { [unowned self] in
+            let cursor = renderer.cursorLocation(), low = cursor.y < 110 && cursor.x >= 0 && cursor.x <= simulation.width
+            return picture?.moves == true || low ? max(fogRate, 30) : fogRate
         }
         simulation.stirred = { [unowned self] in wake() }
         renderer.fireworksOnDesktop = { [unowned self] fireworks, time in picture?.drawFireworks(fireworks, time: time) ?? false }
@@ -197,14 +217,45 @@ final class ScreenSnow {
         content.addSubview(treeView)
         content.addSubview(view)
         window.contentView = content
+        setFlags()
         window.orderFrontRegardless()
         checkCovered()
+    }
+
+    /// Out of init, where setting them would not call their observers.
+    private func setFlags() {
+        behindWindows = Preferences.behindWindows
+        showsInScreenshots = Preferences.showInScreenshots
+    }
+
+    private var fogRate: Int {
+        fog?.frameRate(now: CACurrentMediaTime(), smooth: renderer.maxFrameRate, saving: renderer.budget == .saver) ?? 30
+    }
+
+    /// The fog's windows are there only while there is fog.
+    private func stepFog() {
+        guard simulation.fog > 0 else {
+            fog?.close()
+            fog = nil
+            return
+        }
+        if fog == nil {
+            fog = Fog(screen: screen, device: device)
+            fog?.behindWindows = behindWindows
+            for overlay in fog?.windows ?? [] {
+                overlay.showsInScreenshots = showsInScreenshots
+                overlay.alphaValue = window.alphaValue
+            }
+        }
+        fog?.step(now: CACurrentMediaTime(), simulation: simulation, cursor: renderer.cursorLocation(), light: light.light, backdrop: picture?.backdrop, deep: picture?.depth == true,
+                  dock: tracker.dock, on: screen, rate: fogRate)
     }
 
     func fit(to screen: NSScreen) {
         self.screen = screen
         window.setFrame(screen.frame, display: true)
         dock.fit(to: screen)
+        fog?.fit(to: screen)
         Renderer.fitDrawable(of: view)
         placeTree()
         simulation.resize(width: Float(screen.frame.width), height: Float(screen.frame.height))
@@ -383,8 +434,7 @@ final class ScreenSnow {
         let step = (slideGoal - slideAlpha) * min(1, dt / 0.08)
         slideAlpha += min(max(step, -dt / Self.fadeOut), dt / Self.fadeIn)
         guard !occluded, abs(window.alphaValue - slideAlpha) > 0.002 else { return }
-        window.alphaValue = slideAlpha
-        dock.window.alphaValue = slideAlpha
+        for overlay in overlays { overlay.alphaValue = slideAlpha }
     }
 
     private func restartLookout() {
@@ -425,8 +475,7 @@ final class ScreenSnow {
             fadeEndsAt = CACurrentMediaTime() + duration
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = duration
-                window.animator().alphaValue = target
-                dock.window.animator().alphaValue = target
+                for overlay in overlays { overlay.animator().alphaValue = target }
             }
         }
         finishFade()
@@ -437,10 +486,7 @@ final class ScreenSnow {
     private func finishFade() {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, fadeEndsAt - CACurrentMediaTime()) + 0.02) { [weak self] in
             guard let self, !following, let target = alphaTarget, CACurrentMediaTime() >= fadeEndsAt else { return }
-            if window.alphaValue != target || dock.window.alphaValue != target {
-                window.alphaValue = target
-                dock.window.alphaValue = target
-            }
+            for overlay in overlays where overlay.alphaValue != target { overlay.alphaValue = target }
             guard covered, !leaving, !gone, target == 0 else { return }
             gone = true
             activityChanged()
@@ -465,19 +511,14 @@ final class ScreenSnow {
         picture?.spaceChanged()
         light.invalidate()
         watchWindows()
-        window.holdInPlace()
-        dock.window.holdInPlace()
+        for overlay in overlays { overlay.holdInPlace() }
     }
 
     /// Out of the screenshot tool's way, or back in place.
     func stepAside(_ aside: Bool) {
         picture?.stepAside(aside)
-        if aside {
-            window.orderOut(nil)
-            dock.window.orderOut(nil)
-        } else {
-            window.orderFrontRegardless()
-            dock.window.orderFrontRegardless()
+        for overlay in overlays {
+            if aside { overlay.orderOut(nil) } else { overlay.orderFrontRegardless() }
         }
     }
 
@@ -492,6 +533,7 @@ final class ScreenSnow {
         view.delegate = nil
         window.orderOut(nil)
         dock.close()
+        fog?.close()
         picture?.close()
     }
 

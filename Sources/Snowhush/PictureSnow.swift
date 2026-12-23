@@ -106,6 +106,15 @@ final class PictureSnow {
     private weak var current: Desktop?
     /// The wallpaper the renderer has taken in.
     private var loaded: Wallpaper.Picture?
+    /// A snowman in the wallpaper is in motion.
+    var moves: Bool { fight?.moving == true }
+    /// What the fog needs of it.
+    private var taken: FogBackdrop?
+    /// The wallpaper showing, for the fog to hang in its depth; nil without Deep Interaction or while it isn't read.
+    var backdrop: FogBackdrop? {
+        guard wanted, depth, let picture = current?.picture, picture == loaded, taken?.relief != nil else { return nil }
+        return taken
+    }
     private var timer: Timer?
     private var active = true
     /// The snow's level as last kept for the next run of the app, and when the display last went dark or away.
@@ -168,6 +177,7 @@ final class PictureSnow {
                 for desktop in desktops.values { close(desktop) }
                 desktops = [:]
                 loaded = nil
+                taken = nil
                 simulation.setPicture(nil)
             }
         }
@@ -584,10 +594,12 @@ final class PictureSnow {
             let columnWidth = simulation.columnWidth
             let size = screen.frame.size, fighting = depth
             let bottom = Float(screen.visibleFrame.minY - screen.frame.minY)
+            let device = device
             Self.lookout.async { [weak self, weak desktop] in
                 let scene = Wallpaper.sceneReadApart(in: picture, columnWidth: columnWidth)
                 // With no ground in the picture, snowmen walk a strip along the bottom of the screen.
                 let ground = fighting ? scene.map { SnowmanGround(scene: $0, screen: size) ?? SnowmanGround(stripOn: $0, screen: size, bottom: bottom) } : nil
+                let backdrop = scene.flatMap { FogBackdrop(picture: picture, scene: $0, device: device) }
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.reading = false
@@ -600,6 +612,8 @@ final class PictureSnow {
                         if desktop === self.current {
                             self.renderer.load(scene, columnWidth: columnWidth)
                             self.loaded = scene == nil ? nil : picture
+                            self.taken = backdrop
+                            self.taken?.relief = self.renderer.reliefTexture
                             self.simulation.setPicture(scene?.terrain, light: scene?.light)
                             desktop.level = -1
                         }

@@ -88,6 +88,10 @@ final class WindowTracker {
     private var dockStays = false
     /// Whether the last look found the Dock's shelf out on this display.
     private var dockWasOut = false
+    /// Where the Dock's shelf comes to rest, from the screen's bottom left, while it is out or coming; nil while it is
+    /// away or leaving.
+    private(set) var dock: CGRect?
+    private var dockRest = CGRect.zero
     /// The Dock's window while a full-screen app keeps the Dock away.
     private var sinkingDock: CGWindowID?
     /// A full-screen app shows on this display, from the moment its Space starts sliding in.
@@ -424,7 +428,8 @@ final class WindowTracker {
             dockShownAt = nil
             dockHides = false
             dockStays = true
-            return Dock.shelf(in: room)
+            dockRest = Dock.shelf(in: room)
+            return dockRest
         }
         // Auto-hidden: it stays out while the pointer is in a band along the bottom of the screen, a little taller than
         // the Dock and as wide as the screen, and starts sliding away the moment the pointer leaves it. Its window
@@ -432,6 +437,7 @@ final class WindowTracker {
         dockHides = true
         let height = room.height > 0 ? room.height : Dock.height
         let shelf = Dock.shelf(in: CGRect(x: room.minX, y: screen.maxY - height, width: room.width, height: height))
+        dockRest = shelf
         let pointer = pointer
         guard pointer.y >= screen.maxY - height - Dock.holdMargin, pointer.x >= screen.minX, pointer.x < screen.maxX else {
             dockShownAt = nil
@@ -677,6 +683,7 @@ final class WindowTracker {
             dockStays = false
         }
         dockWasOut = dockOut
+        dock = dockOut ? CGRect(x: dockRest.minX - screen.minX, y: screen.maxY - dockRest.maxY, width: dockRest.width, height: dockRest.height) : nil
         if collects.contains(.selection), let band = Marquee.rect(over: list), band.intersects(screen), band.width >= 16 {
             // The rubber band lies on the desktop, behind every window, and hides nothing: it is see-through.
             let frame = CGRect(x: band.minX - screen.minX, y: screen.maxY - band.maxY, width: band.width, height: band.height)

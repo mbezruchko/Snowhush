@@ -56,6 +56,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var borrowedSnow: () -> [BorrowedSnow] = { [] }
     /// Called after each step, for what the step sent on to other displays.
     var stepped: () -> Void = {}
+    /// How often the fog wants to be drawn while there is nothing else.
+    var fogRate: () -> Int = { 30 }
     /// Draws the fireworks, nil once there are none, at the desktop's level behind every window, and says whether it
     /// did; if not, they are drawn here, kept off the windows by their frames.
     var fireworksOnDesktop: (Fireworks?, Float) -> Bool = { _, _ in false }
@@ -256,6 +258,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         let cursor = cursorLocation()
         let changed = simulation.step(dt: dt, cursor: cursor)
         stepped()
+        // The fog is drawn in windows of its own, at its own rate: with nothing else to show, the screen-sized frames for
+        // the rest go back until something falls again.
+        if !changed && simulation.onlyFog {
+            releaseFrames(of: view)
+            let rate = min(fogRate(), maxFrameRate ? 60 : interactiveFrameRate)
+            if view.preferredFramesPerSecond != rate { view.preferredFramesPerSecond = rate }
+            return
+        }
+        if view.drawableSize == Self.released { Self.fitDrawable(of: view) }
         // The frame shown last stays up, as it would anyway with nothing to draw, without ticking over in vain.
         if !changed && simulation.isEmpty {
             rest()
