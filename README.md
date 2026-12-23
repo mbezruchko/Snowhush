@@ -18,7 +18,7 @@
   <sub>macOS 14 or later, also with <a href="https://formulae.brew.sh/cask/snowhush">Homebrew</a>: <code>brew install --cask snowhush</code> · Windows 10 or 11 · Linux with KDE Plasma 6, Hyprland, Sway or niri · free, source available</sub>
 </p>
 
-https://github.com/user-attachments/assets/291c3cd5-3563-4b86-8b66-dfd924f980fc
+https://github.com/user-attachments/assets/609b5237-02b1-4acc-b992-a73e54188af7
 
 A tiny app that lives in the menu bar on macOS and in the tray on Windows and Linux. Soft snow drifts across your screen, settles along the tops of your windows and slips off when you drag them. Sweep the drift aside with your cursor.
 
