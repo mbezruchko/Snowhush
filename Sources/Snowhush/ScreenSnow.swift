@@ -229,7 +229,7 @@ final class ScreenSnow {
     }
 
     private var fogRate: Int {
-        fog?.frameRate(now: CACurrentMediaTime(), smooth: renderer.maxFrameRate, saving: renderer.budget == .saver) ?? 30
+        fog?.frameRate(now: CACurrentMediaTime(), arriving: simulation.fog < 1, smooth: renderer.maxFrameRate, saving: renderer.budget == .saver) ?? 30
     }
 
     /// The fog's windows are there only while there is fog.

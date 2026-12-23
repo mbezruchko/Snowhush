@@ -769,10 +769,10 @@ final class SnowSimulation {
     var onlyFog: Bool { fog > 0 && bare && fallingKinds.isEmpty }
     /// The windows and the Dock mist can lie on, by the snow's ledge there: the frame of each, left, bottom, right, top,
     /// and how round its corners are.
-    var mistyLedges: [(id: ObjectIdentifier, frame: SIMD4<Float>, radius: Float)] {
+    var mistyLedges: [(id: ObjectIdentifier, frame: SIMD4<Float>, radius: Float, isDock: Bool)] {
         guard accumulates else { return [] }
         return ledgeList.filter { $0.visible.contains(true) }.map {
-            (ObjectIdentifier($0), SIMD4($0.origin.x - ledgeInset, $0.origin.y - $0.face, $0.right + ledgeInset, $0.origin.y), $0.corner.radius)
+            (ObjectIdentifier($0), SIMD4($0.origin.x - ledgeInset, $0.origin.y - $0.face, $0.right + ledgeInset, $0.origin.y), $0.corner.radius, $0.isDock)
         }
     }
     private var restyled = false

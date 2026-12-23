@@ -44,8 +44,14 @@ final class Fog {
     private let palette: FogPalette
     /// The strip in front is so faint and slow that every other frame will do, unless something stirs the fog.
     private var skipsFront = false
-    /// How far the mist on each window has gathered.
-    private var gathered: [ObjectIdentifier: Float] = [:]
+    /// The mist on a window or the Dock, and how far it has gathered.
+    private struct Mist {
+        var frame: SIMD4<Float>
+        var radius: Float
+        var isDock: Bool
+        var share: Float
+    }
+    private var gathered: [ObjectIdentifier: Mist] = [:]
     /// The wallpaper to change to, once the fog has thinned to hide the change, and since when.
     private var lost: CFTimeInterval?
     private var veil: Float = 1
@@ -104,9 +110,11 @@ final class Fog {
     }
 
     /// How often the fog wants to be drawn now.
-    func frameRate(now: CFTimeInterval, smooth: Bool, saving: Bool) -> Int {
+    func frameRate(now: CFTimeInterval, arriving: Bool, smooth: Bool, saving: Bool) -> Int {
         // The Dock is out within a fifth of a second: every frame of that counts.
         if now - dockMovedAt < 0.45 { return Self.smoothRate }
+        // Rolling in or thinning away it changes all over the screen, for a few seconds.
+        if arriving || veil < 1 { return max(Self.stirRate, smooth ? Self.smoothRate : 0) }
         if saving { return Self.calmRate }
         if smooth { return Self.smoothRate }
         return now - stirredAt < 0.4 ? Self.stirRate : renderer?.stirred == true ? Self.swirlRate : Self.calmRate
@@ -144,7 +152,7 @@ final class Fog {
         } else {
             renderer.releaseBanks()
         }
-        skipsFront = stir.still && !skipsFront
+        skipsFront = !renderer.stirred && simulation.fog >= 1 && !skipsFront
         if !skipsFront, let drawable = frontLayer.nextDrawable() {
             renderer.drawInFront(frame, height: Float(Self.strip), into: drawable.texture, with: commands)
             commands.present(drawable)
@@ -231,16 +239,23 @@ final class Fog {
     }
 
     private func ledges(of simulation: SnowSimulation, dt: Float) -> [FogLedge] {
-        var fresh: [ObjectIdentifier: Float] = [:]
-        let ledges = simulation.mistyLedges.filter { $0.frame.z - $0.frame.x >= 240 }.prefix(16).map { ledge -> FogLedge in
-            let strength = min((gathered[ledge.id] ?? 0) + dt / 2.5, 1)
-            fresh[ledge.id] = strength
-            // Each window keeps mist of its own as it moves.
-            let seed = Float(UInt(bitPattern: ledge.id.hashValue) % 997) / 997
-            return FogLedge(frame: ledge.frame, radius: ledge.radius, strength: 0.65 * strength * strength * (3 - 2 * strength), seed: seed)
+        var fresh: [ObjectIdentifier: Mist] = [:]
+        for ledge in simulation.mistyLedges.filter({ $0.frame.z - $0.frame.x >= 240 }).prefix(16) {
+            fresh[ledge.id] = Mist(frame: ledge.frame, radius: ledge.radius, isDock: ledge.isDock, share: min((gathered[ledge.id]?.share ?? 0) + dt / 2.5, 1))
+        }
+        // A window gone leaves its mist to thin away, and the Dock takes it along down.
+        for (id, mist) in gathered where fresh[id] == nil && mist.share > 0 {
+            var left = mist
+            left.share -= dt / 0.5
+            if mist.isDock { left.frame -= SIMD4(0, 1, 0, 1) * mist.frame.w * min(dt / Float(Self.dockSinks), 1) }
+            if left.share > 0 { fresh[id] = left }
         }
         gathered = fresh
-        return Array(ledges)
+        return fresh.prefix(20).map { id, mist in
+            // Each window keeps mist of its own as it moves.
+            let seed = Float(UInt(bitPattern: id.hashValue) % 997) / 997
+            return FogLedge(frame: mist.frame, radius: mist.radius, strength: 0.65 * mist.share * mist.share * (3 - 2 * mist.share), seed: seed)
+        }
     }
 }
 
@@ -271,12 +286,14 @@ final class FogPalette {
         askedAt = now
         let fresh = Wallpaper.asked(on: screen)
         guard fresh != asked else { return }
-        asked = fresh
         turn += 1
         guard let fresh, !Self.guarded(fresh.url) else {
+            // Asked again next time: the folder may have been opened meanwhile.
+            asked = nil
             backdrop = nil
             return
         }
+        asked = fresh
         let turn = turn, device = device
         Self.reader.async { [weak self] in
             let found = Wallpaper.picture(fresh).flatMap { FogBackdrop(coloursOf: $0, device: device) }
