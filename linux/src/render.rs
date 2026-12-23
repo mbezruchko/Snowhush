@@ -13,6 +13,7 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_egl::WlEglSurface;
 
 use snowhush_core::geometry::V2;
+use snowhush_core::grain;
 use snowhush_core::halloween::{self, PUMPKIN_ASPECT, PUMPKIN_CANDLE, SIGN_CAPTIONS};
 use snowhush_core::simulation::{BOUGH_SEGMENTS, COLUMN_WIDTH, PumpkinSprite, SnowSimulation, Sprite, TREE_HEIGHT, TreePiece, spark_pieces};
 
@@ -35,6 +36,7 @@ const GLASS_FRAGMENT: &str = include_str!("shaders/glass.frag");
 const DROP: &str = include_str!("shaders/drop.glsl");
 const LEAVES: &str = include_str!("shaders/leaves.glsl");
 const LITTER: &str = include_str!("shaders/litter.glsl");
+const CRUMBS: &str = include_str!("shaders/crumbs.glsl");
 const TREE: &str = include_str!("shaders/tree.glsl");
 const BOUGH_VERTEX: &str = include_str!("shaders/bough.vert");
 const BOUGH_FRAGMENT: &str = include_str!("shaders/bough.frag");
@@ -88,6 +90,8 @@ const ROW: usize = 4096;
 const OCCLUDERS: usize = 16;
 /// The texture unit the sprites read the wallpaper's air from, out of the way of every other pass's.
 const AIR_UNIT: u32 = 5;
+/// The texture unit the snow's grain stays bound to.
+const SNOW_UNIT: u32 = 6;
 
 /// The light the snow is drawn in.
 #[derive(Clone, Copy)]
@@ -208,6 +212,7 @@ impl Gpu {
                     .replace("#include \"drop.glsl\"", DROP)
                     .replace("#include \"leaves.glsl\"", LEAVES)
                     .replace("#include \"litter.glsl\"", LITTER)
+                    .replace("#include \"crumbs.glsl\"", CRUMBS)
                     .replace("#include \"tree.glsl\"", TREE)
             };
             let sprite = program(
@@ -230,6 +235,7 @@ impl Gpu {
                     "wilt",
                     "glass",
                     "air",
+                    "snow",
                 ],
             )?;
             let field = program(
@@ -269,6 +275,8 @@ impl Gpu {
                     "panel",
                     "wilt",
                     "drift",
+                    "behindGlass",
+                    "snow",
                 ],
             )?;
             let sign = program(
@@ -340,6 +348,29 @@ impl Gpu {
             ] {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
             }
+
+            // The snow's grain, which nothing else is ever bound over.
+            let (pixels, width, height) = match image::load_from_memory(grain::PICTURE) {
+                Ok(picture) => {
+                    let picture = picture.to_rgba8();
+                    let (width, height) = picture.dimensions();
+                    grain::halved(&picture, width as usize, height as usize)
+                }
+                Err(_) => (grain::AVERAGE.to_vec(), 1, 1),
+            };
+            gl.active_texture(glow::TEXTURE0 + SNOW_UNIT);
+            gl.bind_texture(glow::TEXTURE_2D, Some(gl.create_texture()?));
+            for (parameter, value) in [
+                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                (glow::TEXTURE_WRAP_S, glow::REPEAT),
+                (glow::TEXTURE_WRAP_T, glow::REPEAT),
+            ] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
+            }
+            let data = glow::PixelUnpackData::Slice(Some(&pixels));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, width as i32, height as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, data);
+            gl.active_texture(glow::TEXTURE0);
 
             std::mem::forget(unfinished);
             Ok(Gpu {
@@ -609,16 +640,18 @@ impl Gpu {
                 gl.uniform_4_f32_slice(pile.location("garlandColors"), &garland_colors);
                 gl.uniform_2_f32_slice(pile.location("shake"), &shake);
                 gl.uniform_1_i32(pile.location("heights"), 0);
+                gl.uniform_1_i32(pile.location("snow"), SNOW_UNIT as i32);
                 gl.uniform_4_f32_slice(pile.location("panel"), &panel);
                 gl.uniform_1_f32(pile.location("wilt"), wilt);
                 for layer in &piles {
                     let count = layer.occluders.len().min(OCCLUDERS);
                     let occluders: Vec<f32> = layer.occluders[..count].iter().flatten().copied().collect();
                     gl.uniform_1_i32(pile.location("columnCount"), layer.count as i32);
-                    gl.uniform_1_f32(pile.location("pileTop"), layer.top + 2.0);
+                    gl.uniform_1_f32(pile.location("pileTop"), layer.top + grain::REACH);
                     gl.uniform_1_f32(pile.location("pileBottom"), layer.bottom);
                     gl.uniform_2_f32(pile.location("origin"), layer.origin.x, layer.origin.y);
                     gl.uniform_1_f32(pile.location("drift"), layer.drift);
+                    gl.uniform_1_f32(pile.location("behindGlass"), if layer.behind_glass { 1.0 } else { 0.0 });
                     gl.uniform_1_i32(pile.location("heightOffset"), layer.offset as i32);
                     gl.uniform_1_i32(pile.location("occluderCount"), count as i32);
                     if count > 0 {
@@ -736,6 +769,7 @@ impl Gpu {
                 gl.uniform_1_f32(sprite.location("blossom"), blossom);
                 gl.uniform_1_f32(sprite.location("wilt"), wilt);
                 gl.uniform_1_i32(sprite.location("air"), AIR_UNIT as i32);
+                gl.uniform_1_i32(sprite.location("snow"), SNOW_UNIT as i32);
                 gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, sprites as i32);
                 if let Some((texture, _, _)) = field {
                     let program = &self.glass;

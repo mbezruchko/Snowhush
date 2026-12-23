@@ -2,6 +2,7 @@
 //! The Mac app has its own in Swift, and the site its own in JavaScript.
 
 pub mod geometry;
+pub mod grain;
 pub mod halloween;
 pub mod layer;
 pub mod modes;

@@ -572,11 +572,11 @@ fn accumulate(settings: &Settings, heaps: bool, drawn: bool) -> Vec<Entry> {
     ]
 }
 
-/// The wind: a pad Wind folds out in the drawn menu, with Random and Reset under it, its summary on the row; in the
+/// The wind: a pad Wind folds out in the drawn menu, with buttons for Random and Reset under it, its summary on the row; in the
 /// system's, a submenu of its strengths and eight ways, none chosen while it wanders, and choosing one has it blow as set.
 fn winds(settings: &Settings, drawn: bool) -> Vec<Entry> {
     let (blowing, random) = (settings.wind, settings.wind_random);
-    // Reset is there only while the wind is off its default: calm, set by hand.
+    // Reset can be chosen only while the wind is off its default: calm, set by hand.
     let off_default = random || blowing.strength > 0;
     if drawn {
         let open = WIND_OPEN.get();
@@ -584,8 +584,14 @@ fn winds(settings: &Settings, drawn: bool) -> Vec<Entry> {
         return vec![
             Entry::Disclosure { id: ID_WIND_FOLD, label: tr("wind").to_string(), summary, icons: Vec::new(), open, keeps_summary: true },
             Entry::Wind { id: ID_WIND, wind: blowing, wanders: random, shown: open },
-            Entry::Action { id: ID_WIND_RANDOM, label: tr("random").to_string(), switch: Some(random), enabled: true, shown: open },
-            Entry::Action { id: ID_WIND_RESET, label: tr("reset").to_string(), switch: None, enabled: off_default, shown: open },
+            Entry::WindButtons {
+                random: ID_WIND_RANDOM,
+                label: tr("random").to_string(),
+                on: random,
+                reset: ID_WIND_RESET,
+                can_reset: off_default,
+                shown: open,
+            },
         ];
     }
     let set = !random;
@@ -658,7 +664,7 @@ unsafe fn append(menu: HMENU, entries: &[Entry]) {
                     append(submenu, entries);
                     let _ = AppendMenuW(menu, MF_POPUP, submenu.0 as usize, PCWSTR(text(label).as_ptr()));
                 }
-                Entry::Slider { .. } | Entry::Disclosure { .. } | Entry::Icons { .. } | Entry::Wind { .. } | Entry::Action { .. } => {}
+                Entry::Slider { .. } | Entry::Disclosure { .. } | Entry::Icons { .. } | Entry::Wind { .. } | Entry::WindButtons { .. } => {}
             }
         }
     }

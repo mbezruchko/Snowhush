@@ -967,7 +967,23 @@ fragment float4 glassFragment(GlassOut in [[stage_in]], texture2d<half, access::
     return float4(float3(0.95, 0.975, 1.0) * u.light.rgb * min(glow, 1.0), alpha);
 }
 
-fragment float4 spriteFragment(SpriteVaryings v [[stage_in]], float2 coord [[point_coord]], constant Uniforms &u [[buffer(1)]]) {
+/// Evener across the plane than `hash`, which comes round again every hundred points or so: glints would show it.
+static float scatter(float2 p) {
+    float3 q = fract(p.xyx * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+/// The tile of snow crumbs, SnowGrain, at a point of it: how much of the light from the upper left reaches the snow
+/// there, about 0.47 on the whole, how much of the sky's, about 0.82, and how far a crumb there stands out, in points.
+static float3 crumbs(texture2d<float> tile, float2 p) {
+    constexpr sampler repeating(filter::linear, address::repeat);
+    float3 t = tile.sample(repeating, float2(p.x, -p.y) / float2(512.0, 128.0), level(0.0)).rgb;
+    return float3(t.r * 1.25, t.g, t.b * 6.0 - 3.0);
+}
+
+fragment float4 spriteFragment(SpriteVaryings v [[stage_in]], float2 coord [[point_coord]], constant Uniforms &u [[buffer(1)]],
+                               texture2d<float> tile [[texture(0)]]) {
     SpriteOut in = unpack(v);
     // Point coordinates run down the screen; velocities run up.
     float2 p = float2(coord.x - 0.5, 0.5 - coord.y);
@@ -1110,9 +1126,12 @@ fragment float4 spriteFragment(SpriteVaryings v [[stage_in]], float2 coord [[poi
     float r = length(d) / max(in.radius, 0.001);
     float shading = 0.0;
     if (in.lump > 0.0) {
-        float angle = atan2(d.y, d.x) + in.spin;
-        r /= 1.0 + 0.14 * sin(3.0 * angle) + 0.08 * sin(5.0 * angle + in.lump * 21.0) + 0.05 * sin(2.0 * angle + in.lump * 9.0);
-        shading = saturate(dot(d / max(in.radius, 0.001), float2(0.45, -0.6))) * 0.4;
+        // A crumb of the drift it came from, six points of the tile across, tumbling.
+        float c = cos(in.spin), s = sin(in.spin);
+        float2 q = d / max(in.radius, 0.001);
+        float3 crumb = crumbs(tile, float2(c * q.x - s * q.y, s * q.x + c * q.y) * 3.0 + in.lump * float2(487.0, 113.0));
+        r /= 1.0 + clamp(crumb.z * 0.25, -0.2, 0.25);
+        shading = saturate(dot(q, float2(0.45, -0.6)) * 0.5 + (0.82 - crumb.y) * 0.6 + (0.47 - crumb.x) * 0.3);
     }
     // Brighter at the head, where the flake is now, than at the tail, where it was.
     float head = span > 0.0 ? 0.15 + 0.85 * pow(t * 0.5 + 0.5, 1.5) : 1.0;
@@ -1152,7 +1171,8 @@ static float heightAt(const device float *h, constant Uniforms &u, float x) {
 fragment float4 pileFragment(PileOut in [[stage_in]],
                              const device float *heights [[buffer(0)]],
                              constant Uniforms &u [[buffer(1)]],
-                             constant float4 *occluders [[buffer(2)]]) {
+                             constant float4 *occluders [[buffer(2)]],
+                             texture2d<float> tile [[texture(0)]]) {
     float2 world = in.point + u.origin;
     for (int k = 0; k < u.occluderCount; k++) {
         float4 o = occluders[k];
@@ -1172,8 +1192,22 @@ fragment float4 pileFragment(PileOut in [[stage_in]],
         level -= 2.5 * leaves;
         level += (noise(grain.x * 0.4) - 0.5) * 2.4 * saturate((level - bed) / 4.0) * leaves;
     }
-    float depth = level - in.point.y;
-    float coverage = saturate(depth * u.scale + 0.5)
+    float smoothDepth = level - in.point.y;
+    float snowy = 1.0 - leaves;
+    float rough = snowy * smoothstep(1.0, 6.0, level - bed);
+    // Crumbs stick out no more than 4 points, as far as the quad reaches over the highest snow.
+    if (smoothDepth < -4.5) discard_fragment();
+    float3 crumb = float3(0.47, 0.82, 0.0);
+    if (rough > 0.0) {
+        // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the crumbs
+        // lie closer together. A slow sway up and down keeps the tile from being seen to repeat.
+        float2 lying = grain;
+        lying.y += 30.0 * sin(grain.x * 0.0043) + (u.shake.w > 0.0 ? 3.0 * exp(-max(smoothDepth, 0.0) / 6.0) : 0.0);
+        crumb = mix(crumb, crumbs(tile, lying), rough);
+    }
+    // Snow ends in the crumbs themselves rather than a line; a mere dusting stays whole.
+    float depth = smoothDepth + clamp(crumb.z * 1.3, -1.8, 2.2) * (1.0 - smoothstep(1.5, 5.0, smoothDepth));
+    float coverage = saturate(depth * u.scale * mix(1.0, 0.65, rough) + 0.5)
         * saturate((in.point.y - bed) * u.scale + 0.5)
         * saturate((level - bed) / 0.75);
     if (coverage <= 0.0) discard_fragment();
@@ -1184,13 +1218,28 @@ fragment float4 pileFragment(PileOut in [[stage_in]],
     float3 color = float3(0.0);
     if (leaves < 1.0) {
         float3 shadow = mix(float3(0.72, 0.78, 0.88), u.shadowTint.rgb, u.shadowTint.a);
-        float3 surface = mix(float3(0.925, 0.94, 0.965), min(u.shadowTint.rgb * 1.18, float3(1.0)), u.shadowTint.a * 0.2);
-        float shade = (1.0 - exp(-depth / 30.0)) * 0.32 + (1.0 - light) * 0.6 * exp(-depth / 5.0);
-        color = mix(surface, shadow, saturate(shade));
-        color = mix(color, float3(0.975, 0.982, 0.995), exp(-depth * 0.9) * 0.6);
-        color += (hash(floor(in.position.xy)) - 0.5) * 0.02;
+        float shade = (1.0 - exp(-max(smoothDepth, 0.0) / 30.0)) * 0.32 + (1.0 - light) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
+        float frame = 0.0;
+        if (u.shake.w > 0.0) {
+            // Its front rounds down toward the viewer, out of the light, and behind the glass the screen's frame shades
+            // it along the bottom and in the corners.
+            float front = smoothstep(0.0, 1.0, smoothDepth / max(level, 14.0));
+            float side = min(world.x, u.viewSize.x - world.x);
+            shade += 0.22 * front * rough;
+            frame = (0.10 * front + 0.20 * exp(-in.point.y / 5.0) + 0.20 * exp(-side / 16.0)) * rough;
+        }
+        // The further the shadows lean toward a colour, the gentler, or white snow would look stained with it.
+        float2 lit = mix(crumb.xy, float2(0.47, 0.82), 0.5 * u.shadowTint.a);
+        // The sky lights the hollows cold, the sun the crumbs' upper left sides a little warm, and through the thin crest
+        // it shines right through.
+        float3 sky = shadow * shadow * mix(float3(0.72, 0.80, 0.92), float3(0.86), u.shadowTint.a) * (0.3 + 0.7 * lit.y) * (1.0 - 0.3 * shade);
+        float sun = lit.x * (1.0 - 0.9 * shade) + 0.12 * exp(-max(depth, 0.0) / 1.5);
+        color = min(sqrt(sky + mix(float3(0.80, 0.735, 0.64), float3(0.76), u.shadowTint.a) * sun), float3(1.0)) * (1.0 - frame);
 
-        float seed = hash(floor(in.position.xy * 0.5) + 31.7);
+        // Crystals lying on it: some catch a little light, a few flash now and then.
+        float seed = hash(floor(grain * 0.5) + 31.7);
+        float glint = smoothstep(0.985, 0.996, scatter(floor(grain)));
+        color = mix(color, float3(1.0), glint * (0.35 + 0.65 * saturate(sun * 1.5)) * rough);
         if (seed > 0.992) {
             float twinkle = pow(saturate(sin(u.time * (0.6 + seed * 1.8) + seed * 90.0)), 28.0);
             color = mix(color, float3(1.0), twinkle * exp(-depth / 7.0));

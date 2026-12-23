@@ -188,6 +188,8 @@ impl Screen {
             log!("{}: {width}x{height}", self.name);
         }
         self.size = (width, height);
+        // The windows were placed by the old size's bottom, and may not move again for a long time.
+        self.windows_seen = 0;
         // Reaching further down, as over a panel a full-screen app has put away, the drift falls from where it lay onto
         // the new bottom; stopping short again, it comes up onto the panel. Everything else stays where it is.
         match self.ground_moved.take() {
@@ -254,6 +256,7 @@ impl Screen {
         }
         self.placed = true;
         self.margins = margins;
+        self.simulation.ground_at_edge = margins.2 == 0;
         self.layer.set_margin(margins.0, margins.1, margins.2, margins.3);
         self.layer.commit();
     }

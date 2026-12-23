@@ -22,7 +22,8 @@ struct Uniforms {
     var rim = SIMD4<Float>(0, 0, 0, 0)
     /// The cursor's glow: where it is, how far it reaches and how bright it is.
     var lantern = SIMD4<Float>(0, 0, 0, 0)
-    /// How far everything is jolted: x and y. For a pile, z is how far along its window its snow has drifted.
+    /// How far everything is jolted: x and y. For a pile, z is how far along its window its snow has drifted, w one for the
+    /// drift along the bottom of the screen.
     var shake = SIMD4<Float>(0, 0, 0, 0)
     /// The pumpkins' candles: where each burns, how far its light reaches and how bright it is.
     var pumpkins = (SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0))
@@ -357,6 +358,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.setVertexBuffer(spriteBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: uniformsLength, index: 1)
             encoder.setFragmentBytes(&uniforms, length: uniformsLength, index: 1)
+            encoder.setFragmentTexture(SnowGrain.texture(for: device), index: 0)
             encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: sprites)
         }
         // The glass shows at most 2 points below the drops.
@@ -485,7 +487,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Draws the Dock's snow into its own strip below the Dock, and clears the strip once after the snow is gone.
     private func encodeDock(_ piles: [PileLayer], into commandBuffer: MTLCommandBuffer, uniforms: Uniforms, heights: MTLBuffer) {
         guard let dockOverlay, !piles.isEmpty || dockDrawn else { return }
-        let top = piles.map { CGFloat($0.origin.y + $0.top + 2) }.max()
+        let top = piles.map { CGFloat($0.origin.y + $0.top) + Self.crumbReach }.max()
         guard let frame = top.map({ dockOverlay.nextFrame(reaching: $0) }) ?? dockOverlay.emptyFrame(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: frame.pass) else { return }
         var uniforms = uniforms
@@ -517,17 +519,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         return airTexture
     }
 
+    /// How far over the snow's surface its crumbs may stick out, in points.
+    private static let crumbReach: CGFloat = 4
+
     private func drawPiles(_ piles: [PileLayer], with encoder: MTLRenderCommandEncoder, uniforms: Uniforms, heights: MTLBuffer) {
         guard !piles.isEmpty else { return }
         var uniforms = uniforms
         let uniformsLength = MemoryLayout<Uniforms>.stride
         encoder.setRenderPipelineState(pilePipeline)
+        encoder.setFragmentTexture(SnowGrain.texture(for: device), index: 0)
         for pile in piles {
             uniforms.columnCount = Int32(pile.count)
-            uniforms.pileTop = pile.top + 2
+            uniforms.pileTop = pile.top + Float(Self.crumbReach)
             uniforms.pileBottom = pile.bottom
             uniforms.origin = pile.origin
             uniforms.shake.z = pile.drift
+            // Only the drift along the bottom of the screen starts in the very corner.
+            uniforms.shake.w = pile.origin == .zero && pile.bottom == 0 && !pile.isDock ? 1 : 0
             uniforms.occluderCount = Int32(pile.occluders.count)
             var occluders = pile.occluders.isEmpty ? [SIMD4<Float>(repeating: 0)] : pile.occluders
             encoder.setVertexBytes(&uniforms, length: uniformsLength, index: 0)

@@ -4,6 +4,7 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
+uniform vec2 viewSize;
 uniform float scale;
 uniform float time;
 uniform float columnWidth;
@@ -31,6 +32,8 @@ uniform vec4 panel;
 uniform float wilt;
 // How far along its window the heap has drifted since it came, as the window's left edge was dragged under it.
 uniform float drift;
+// One for the drift along the very bottom of the display.
+uniform float behindGlass;
 
 in vec2 vLocal;
 
@@ -106,6 +109,15 @@ float candlelight(vec2 point) {
     return min(glow, 1.0);
 }
 
+/// Evener across the plane than `hash`, which comes round again every hundred points or so: glints would show it.
+float scatter(vec2 p) {
+    vec3 q = fract(p.xyx * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+#include "crumbs.glsl"
+
 void main() {
     vec2 world = vLocal + origin;
     if (world.x >= panel.x && world.x < panel.z && world.y >= panel.y && world.y < panel.w) discard;
@@ -128,8 +140,21 @@ void main() {
         level -= 2.5 * leaves;
         level += (noise(grain.x * 0.4) - 0.5) * 2.4 * clamp((level - bed) / 4.0, 0.0, 1.0) * leaves;
     }
-    float depth = level - vLocal.y;
-    float coverage = clamp(depth * scale + 0.5, 0.0, 1.0)
+    float smoothDepth = level - vLocal.y;
+    float rough = (1.0 - leaves) * smoothstep(1.0, 6.0, level - bed);
+    // Crumbs stick out no more than 4 points, as far as the quad reaches over the highest snow.
+    if (smoothDepth < -4.5) discard;
+    vec3 crumb = vec3(0.47, 0.82, 0.0);
+    if (rough > 0.0) {
+        // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the crumbs
+        // lie closer together. A slow sway up and down keeps the tile from being seen to repeat.
+        vec2 lying = grain;
+        lying.y += 30.0 * sin(grain.x * 0.0043) + (behindGlass > 0.0 ? 3.0 * exp(-max(smoothDepth, 0.0) / 6.0) : 0.0);
+        crumb = mix(crumb, crumbs(lying), rough);
+    }
+    // Snow ends in the crumbs themselves rather than a line; a mere dusting stays whole.
+    float depth = smoothDepth + clamp(crumb.z * 1.3, -1.8, 2.2) * (1.0 - smoothstep(1.5, 5.0, smoothDepth));
+    float coverage = clamp(depth * scale * mix(1.0, 0.65, rough) + 0.5, 0.0, 1.0)
         * clamp((vLocal.y - bed) * scale + 0.5, 0.0, 1.0)
         * clamp((level - bed) / 0.75, 0.0, 1.0);
     if (coverage <= 0.0) discard;
@@ -140,13 +165,28 @@ void main() {
     vec3 color = vec3(0.0);
     if (leaves < 1.0) {
         vec3 shadow = mix(vec3(0.72, 0.78, 0.88), shadowTint.rgb, shadowTint.a);
-        vec3 surface = mix(vec3(0.925, 0.94, 0.965), min(shadowTint.rgb * 1.18, vec3(1.0)), shadowTint.a * 0.2);
-        float shade = (1.0 - exp(-depth / 30.0)) * 0.32 + (1.0 - lit) * 0.6 * exp(-depth / 5.0);
-        color = mix(surface, shadow, clamp(shade, 0.0, 1.0));
-        color = mix(color, vec3(0.975, 0.982, 0.995), exp(-depth * 0.9) * 0.6);
-        color += (hash(floor(gl_FragCoord.xy)) - 0.5) * 0.02;
+        float shade = (1.0 - exp(-max(smoothDepth, 0.0) / 30.0)) * 0.32 + (1.0 - lit) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
+        float frame = 0.0;
+        if (behindGlass > 0.0) {
+            // Its front rounds down toward the viewer, out of the light, and behind the glass the screen's frame shades
+            // it along the bottom and in the corners.
+            float front = smoothstep(0.0, 1.0, smoothDepth / max(level, 14.0));
+            float side = min(world.x, viewSize.x - world.x);
+            shade += 0.22 * front * rough;
+            frame = (0.1 * front + 0.2 * exp(-vLocal.y / 5.0) + 0.2 * exp(-side / 16.0)) * rough;
+        }
+        // The further the shadows lean toward a colour, the gentler, or white snow would look stained with it.
+        vec2 reached = mix(crumb.xy, vec2(0.47, 0.82), 0.5 * shadowTint.a);
+        // The sky lights the hollows cold, the sun the crumbs' upper left sides a little warm, and through the thin crest
+        // it shines right through.
+        vec3 sky = shadow * shadow * mix(vec3(0.72, 0.8, 0.92), vec3(0.86), shadowTint.a) * (0.3 + 0.7 * reached.y) * (1.0 - 0.3 * shade);
+        float sun = reached.x * (1.0 - 0.9 * shade) + 0.12 * exp(-max(depth, 0.0) / 1.5);
+        color = min(sqrt(sky + mix(vec3(0.8, 0.735, 0.64), vec3(0.76), shadowTint.a) * sun), vec3(1.0)) * (1.0 - frame);
 
-        float seed = hash(floor(gl_FragCoord.xy * 0.5) + 31.7);
+        // Crystals lying on it: some catch a little light, a few flash now and then.
+        float seed = hash(floor(grain * 0.5) + 31.7);
+        float glint = smoothstep(0.985, 0.996, scatter(floor(grain)));
+        color = mix(color, vec3(1.0), glint * (0.35 + 0.65 * clamp(sun * 1.5, 0.0, 1.0)) * rough);
         if (seed > 0.992) {
             float twinkle = pow(clamp(sin(time * (0.6 + seed * 1.8) + seed * 90.0), 0.0, 1.0), 28.0);
             color = mix(color, vec3(1.0), twinkle * exp(-depth / 7.0));

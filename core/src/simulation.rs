@@ -1,6 +1,6 @@
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_1_PI, FRAC_PI_2, PI, TAU};
 use std::hash::{BuildHasher, Hasher};
 use std::ops::Range;
 
@@ -73,6 +73,11 @@ const JUMP_SPEED: f32 = 6000.0;
 const TRACK_TIME: f32 = 0.06;
 const REGROWTH: f32 = 0.4;
 const MAX_MOTES: usize = 1500;
+/// However much snow goes up at once, this much dust hangs in the air, and this much joins it in a step.
+const MAX_DUST: usize = 900;
+const DUST_AT_ONCE: usize = 40;
+/// Pieces of dust for each square point of snow thrown up.
+const DUST_SHARE: f32 = 0.22;
 const GUST_SWEEP: f32 = 0.6;
 const GUST_LENGTH: f32 = 2.2;
 const GUST_WIND: f32 = 1000.0;
@@ -274,6 +279,8 @@ pub struct PileLayer<'a> {
     pub occluders: &'a [[f32; 4]],
     /// How far along its window the snow has moved since it came; what is drawn in it moves along.
     pub drift: f32,
+    /// The drift along the very bottom of the display, which looks as if it lay behind the glass.
+    pub behind_glass: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -387,6 +394,29 @@ struct Mote {
     chunk: Option<f32>,
 }
 
+/// Fine snow thrown up as a drift is swept, shaken or falls apart: it soon loses its speed, hangs and drifts down,
+/// melting into the air. It is only looked at: it weighs nothing and lands on nothing.
+#[derive(Clone, Copy)]
+struct Dust {
+    position: V2,
+    velocity: V2,
+    size: f32,
+    alpha: f32,
+    soft: f32,
+    age: f32,
+    life: f32,
+    phase: f32,
+}
+
+/// Between which heights a layer's snow can catch something falling this step, to pass by the layers it can't land on
+/// at a glance.
+struct Span {
+    left: f32,
+    right: f32,
+    low: f32,
+    high: f32,
+}
+
 /// Snow, leaves and petals gathered from here and there, to come off as one.
 #[derive(Clone, Copy, Default)]
 struct Gathered {
@@ -440,7 +470,12 @@ struct Air {
     flakes: Vec<Flake>,
     grains: Vec<Grain>,
     motes: Vec<Mote>,
+    dust: Vec<Dust>,
+    /// How much more dust may go up this step.
+    dust_left: usize,
     random: Random,
+    /// The dust's own, so that it leaves everything else falling just as it would without it.
+    dust_random: Random,
     clock: f64,
     cursor: Option<V2>,
     cursor_velocity: V2,
@@ -480,6 +515,8 @@ pub struct SnowSimulation {
     pub accumulates: bool,
     /// Whether snow and leaves settle along the bottom of the screen; rain splashes there either way.
     pub ground_settles: bool,
+    /// Whether the ground is the very bottom of the display, rather than the top of a taskbar or panel along it.
+    pub ground_at_edge: bool,
     /// How opaque snow, leaves and rain are while they fall, from the sky or off a window; once settled they show in full.
     pub falling_opacity: f32,
     /// Side edges, left and right, with no display past them: a window slid past one leaves its snow heaped against the edge.
@@ -494,6 +531,8 @@ pub struct SnowSimulation {
     scattered_until: f64,
     /// The ground first, then one ledge per window, with `ids` alongside.
     layers: Vec<SnowLayer>,
+    /// Where each of the layers can catch something falling this step.
+    spans: Vec<Span>,
     ids: Vec<WindowId>,
     /// Snow on windows that left the screen for another desktop, kept until the window shows up again, with when it left.
     dormant: HashMap<WindowId, (SnowLayer, f64)>,
@@ -561,6 +600,7 @@ impl SnowSimulation {
             thaws: false,
             accumulates: true,
             ground_settles: true,
+            ground_at_edge: true,
             falling_opacity: 1.0,
             walls: (false, false),
             neighbours: (false, false),
@@ -568,6 +608,7 @@ impl SnowSimulation {
             snowfall_released: false,
             scattered_until: -10.0,
             layers: vec![ground],
+            spans: Vec::new(),
             ids: vec![0],
             dormant: HashMap::new(),
             parking: Vec::new(),
@@ -602,7 +643,10 @@ impl SnowSimulation {
                 flakes: Vec::new(),
                 grains: Vec::new(),
                 motes: Vec::new(),
+                dust: Vec::new(),
+                dust_left: DUST_AT_ONCE,
                 random: Random::new(),
+                dust_random: Random::new(),
                 clock: 0.0,
                 cursor: None,
                 cursor_velocity: V2::ZERO,
@@ -786,6 +830,7 @@ impl SnowSimulation {
             + self.air.flakes.len()
             + self.air.grains.len()
             + self.air.motes.len()
+            + self.air.dust.len()
             + self.haunting.sprite_count()
             + self.rain.sprite_count()
             + self.fight.sprite_count()
@@ -821,6 +866,7 @@ impl SnowSimulation {
         self.air.flakes.iter_mut().for_each(|flake| flake.position += up);
         self.air.grains.iter_mut().for_each(|grain| grain.position += up);
         self.air.motes.iter_mut().for_each(|mote| mote.position += up);
+        self.air.dust.iter_mut().for_each(|dust| dust.position += up);
         self.layers.iter_mut().skip(1).for_each(|ledge| ledge.raise(by));
         self.dormant.values_mut().for_each(|(ledge, _)| ledge.raise(by));
         self.parking.iter_mut().for_each(|(_, ledge, _)| ledge.raise(by));
@@ -848,9 +894,11 @@ impl SnowSimulation {
         self.air.flakes.iter_mut().for_each(|flake| flake.position += down);
         self.air.grains.iter_mut().for_each(|grain| grain.position += down);
         self.air.motes.iter_mut().for_each(|mote| mote.position += down);
+        self.air.dust.iter_mut().for_each(|dust| dust.position += down);
         self.air.flakes.retain(|flake| flake.position.y >= 0.0);
         self.air.grains.retain(|grain| grain.position.y >= 0.0);
         self.air.motes.retain(|mote| mote.position.y >= 0.0);
+        self.air.dust.retain(|dust| dust.position.y >= 0.0);
         self.layers.iter_mut().skip(1).for_each(|ledge| ledge.raise(-by));
         self.dormant.values_mut().for_each(|(ledge, _)| ledge.raise(-by));
         self.parking.iter_mut().for_each(|(_, ledge, _)| ledge.raise(-by));
@@ -884,9 +932,11 @@ impl SnowSimulation {
         }
         self.blow(dt);
         self.skim(dt);
+        self.measure_spans();
         self.advance_flakes(dt);
         self.advance_grains(dt);
         self.air.advance_motes(dt);
+        self.air.advance_dust(dt);
         self.advance_splashes(dt);
         self.run_glass_drops(dt);
         self.tend_glass(dt);
@@ -928,6 +978,7 @@ impl SnowSimulation {
             || self.haunting.pushing(air.clock)
             || self.fight.sprite_count() > 0
             || self.fireworks.as_ref().is_some_and(|fireworks| !fireworks.is_empty());
+        // Nor does dust hanging in the air: what throws it up asks for the rate it needs.
         // The steady trickle off window corners is a few tiny grains at a time; they read fine at the calm rate.
         let flying = air.grains.len() > 24 || air.clock < self.scattered_until || air.slide_wind.abs() > 20.0;
         self.pace = if pushed {
@@ -1059,6 +1110,19 @@ impl SnowSimulation {
                 ..Sprite::default()
             }
         });
+        let dust = self.air.dust.iter().map(|dust| {
+            let t = dust.age / dust.life;
+            let fade = (dust.age / 0.04).min(1.0) * (1.0 - t) * (1.0 - t * t);
+            Sprite {
+                position: dust.position,
+                velocity: dust.velocity,
+                size: dust.size * (1.0 + dust.soft * t),
+                alpha: dust.alpha * fade * self.falling_opacity,
+                soft: dust.soft,
+                tint: [1.0; 3],
+                ..Sprite::default()
+            }
+        });
         let motes = self.air.motes.iter().map(|mote| {
             let t = mote.age / mote.life;
             if let (Some(soft), Some((scene, light))) = (mote.still, mote.scene) {
@@ -1091,7 +1155,7 @@ impl SnowSimulation {
             }
         });
         let mut count = 0;
-        for (slot, sprite) in buffer.iter_mut().zip(lying.chain(flakes).chain(self.rain_sprites()).chain(grains).chain(motes)) {
+        for (slot, sprite) in buffer.iter_mut().zip(lying.chain(flakes).chain(self.rain_sprites()).chain(grains).chain(dust).chain(motes)) {
             *slot = sprite;
             count += 1;
         }
@@ -1102,7 +1166,7 @@ impl SnowSimulation {
     pub fn write_layers(&self, buffer: &mut [f32]) -> Vec<PileLayer<'_>> {
         let mut result = Vec::new();
         let mut offset = 0;
-        for layer in &self.layers {
+        for (li, layer) in self.layers.iter().enumerate() {
             let span = SnowLayer::ROWS * layer.count();
             if layer.top <= 0.05 || offset + span > buffer.len() {
                 continue;
@@ -1116,6 +1180,7 @@ impl SnowSimulation {
                 bottom: -layer.bed_depth,
                 occluders: &layer.occluders,
                 drift: layer.drift,
+                behind_glass: li == 0 && self.ground_at_edge,
             });
             offset += span;
         }
@@ -1382,7 +1447,10 @@ impl SnowSimulation {
             return;
         }
         let steps = (distance / (CURSOR_RADIUS * 0.5)) as usize + 1;
+        // Each stretch of the way throws up its own share of the dust, or the first would take it all.
+        let spare = self.air.dust_left;
         for step in 1..=steps {
+            self.air.dust_left = spare * step / steps - spare * (step - 1) / steps;
             let position = previous + delta * (step as f32 / steps as f32);
             for &li in &touched {
                 self.air.carve(&mut self.layers[li], li, position, velocity, distance / steps as f32, step == steps);
@@ -1391,6 +1459,21 @@ impl SnowSimulation {
     }
 
     // Particles
+
+    /// Finds where each layer can catch something falling. Whatever lands on one raises it, so from then on in the step
+    /// its snow may reach any height.
+    fn measure_spans(&mut self) {
+        self.spans.clear();
+        self.spans.extend(self.layers.iter().map(|layer| {
+            let base = layer.base();
+            Span {
+                left: base.x - layer.column_width,
+                right: base.x + layer.width() + layer.column_width,
+                low: layer.previous_base_y - layer.bed_depth,
+                high: base.y + layer.highest(),
+            }
+        }));
+    }
 
     fn advance_flakes(&mut self, dt: f32) {
         if self.picture.top > 0.0 {
@@ -1475,7 +1558,7 @@ impl SnowSimulation {
             }
             if flake.settles && (self.accumulates || flake.rain()) && flake.blown == 0.0 {
                 let ground = self.ground_settles || flake.rain();
-                let hit = landing(&self.layers, flake.position.x, previous_y, flake.position.y, !self.crossed(flake.position), ground);
+                let hit = landing(&self.layers, &self.spans, flake.position.x, previous_y, flake.position.y, !self.crossed(flake.position), ground);
                 // Only snow is handed over: leaves and rain on a window kept by another display fall on past it.
                 if !flake.rain()
                     && flake.leaf <= 0.0
@@ -1491,6 +1574,7 @@ impl SnowSimulation {
                         self.recycle(i);
                         continue;
                     }
+                    self.spans[li].high = f32::MAX;
                     if self.snowfall_held && flake.mass < 1.0 && li == 0 {
                         self.snowfall_held = false;
                         self.snowfall_released = true;
@@ -1588,7 +1672,7 @@ impl SnowSimulation {
             let hit = if grain.blown || grain.velocity.y > 0.0 {
                 None
             } else {
-                landing(&self.layers, grain.position.x, previous_y, grain.position.y, !self.crossed(grain.position), self.ground_settles)
+                landing(&self.layers, &self.spans, grain.position.x, previous_y, grain.position.y, !self.crossed(grain.position), self.ground_settles)
             };
 
             if grain.position.y >= -10.0 && self.crossed(grain.position) {
@@ -1605,6 +1689,7 @@ impl SnowSimulation {
                 // Gone off the screen, or fallen on a window's snow that another display keeps, which it went to.
                 self.air.grains.swap_remove(i);
             } else if let Some((li, column)) = hit {
+                self.spans[li].high = f32::MAX;
                 let layer = &self.layers[li];
                 if grain.kind.leafy() && !grain.bulk && grain.lump <= 0.0 && layer.agitation > LEAF_SHAKING {
                     // A shaken window lets no leaf settle: it hops off again the way the window goes, and so works its
@@ -2549,6 +2634,8 @@ impl Air {
         } else {
             0.0
         };
+        // Dust rises all along the window, not only where the snow lets go first.
+        let spare = self.dust_left;
         let mut start = 0;
         while start < ledge.count() {
             let end = ledge.count().min(start + self.random.range(2.0, 7.0) as usize);
@@ -2564,6 +2651,15 @@ impl Air {
                 lowest = lowest.min(ledge.floor(i) + h * (1.0 - share));
                 highest = highest.max(ledge.floor(i) + h);
             }
+            // It comes away in a cloud of its own dust, however gently it lets go, and draws the dust down after it.
+            if snow > 0.0 {
+                self.dust_left = DUST_AT_ONCE;
+                let position = V2::new((ledge.center_x(start) + ledge.center_x(end - 1)) / 2.0, lowest);
+                let spread = V2::new((end - start) as f32 * COLUMN_WIDTH / 2.0, highest - lowest);
+                let most = (DUST_AT_ONCE * 3 * (end - start)) as f32 / ledge.count() as f32;
+                self.raise_dust(snow * 0.6, position, velocity + V2::new(0.0, -420.0), spread, 0.8, most);
+            }
+            self.dust_left = 0;
             // Only snow holds together in lumps.
             let cohesion = if snow > 14.0 { self.random.range(0.4, 0.7) } else { 0.0 };
             for i in start..end {
@@ -2586,6 +2682,7 @@ impl Air {
             }
             start = end;
         }
+        self.dust_left = spare;
         self.heights_changed = true;
     }
 
@@ -2623,6 +2720,8 @@ impl Air {
             self.drop_past(layer, missed, x, lump.velocity.x * 0.3, Blend::SNOW);
         }
         let surface = layer.index(lump.position.x).map_or(lump.position.y, |i| layer.surface(i));
+        let thrown = V2::new(lump.velocity.x * 0.3, impact * 0.25);
+        self.raise_dust(lump.area * 0.5, V2::new(lump.position.x, surface), thrown, V2::new(lump.size * 0.6, 3.0), force, 10.0);
         let velocity = V2::new(lump.velocity.x * 0.3, impact * self.random.range(0.08, 0.16));
         self.release(crumbs, Blend::SNOW, 0.0, V2::new(lump.position.x, surface + 1.0), velocity, V2::new(lump.size * 0.4, 1.0), 0.6);
 
@@ -2659,6 +2758,7 @@ impl Air {
         if snow <= 0.02 {
             return;
         }
+        self.raise_dust(snow, position, velocity, spread, dust_force(velocity), 10.0);
         let room = MAX_GRAINS.saturating_sub(self.grains.len());
         if room == 0 {
             self.overflow.push((snow, position.x, Blend::SNOW));
@@ -2867,6 +2967,8 @@ impl Air {
         if snow <= 0.6 {
             return thrown;
         }
+        let push = velocity * 0.7 + outward * (speed * 0.15);
+        self.raise_dust(snow, origin, push, V2::new(2.0, 2.0), dust_force(push), 10.0);
         let count = ((snow / 1.6) as usize + 1).min(4);
         let share = snow / count as f32;
         for _ in 0..count {
@@ -2887,6 +2989,61 @@ impl Air {
             });
         }
         thrown + snow
+    }
+
+    /// Throws up dust where `area` of snow goes off at `velocity`, at most `most` pieces: mostly fine crystals, now and
+    /// then a wisp of haze. `force` is how hard it is thrown, from 0 to 1.
+    fn raise_dust(&mut self, area: f32, position: V2, velocity: V2, spread: V2, force: f32, most: f32) {
+        // The more of it hangs there already, the less joins it, so there is always some to spare for what comes next.
+        let room = 1.0 - self.dust.len() as f32 / MAX_DUST as f32;
+        let expected = (area * DUST_SHARE * force).min(most) * room;
+        if expected <= 0.0 || self.dust_left == 0 {
+            return;
+        }
+        let random = &mut self.dust_random;
+        let count = ((expected + random.next()) as usize).min(self.dust_left).min(MAX_DUST.saturating_sub(self.dust.len()));
+        self.dust_left -= count;
+        // The air stops the lightest at once however hard they are thrown.
+        let speed = velocity.length();
+        let thrown = if speed > 900.0 { velocity * (900.0 / speed) } else { velocity };
+        for _ in 0..count {
+            let haze = random.next() < 0.08;
+            let fine = random.next();
+            let angle = random.range(0.0, TAU);
+            let burst = (24.0 + speed.min(900.0) * 0.26) * random.next().sqrt();
+            self.dust.push(Dust {
+                position: position + V2::new(random.range(-spread.x, spread.x), random.range(0.0, spread.y)),
+                velocity: thrown * random.range(0.1, 1.0) + V2::new(angle.cos(), angle.sin() * 0.8 + 0.45) * burst,
+                size: if haze { random.range(12.0, 30.0) } else { 1.4 + 2.6 * fine * fine * fine },
+                alpha: if haze { random.range(0.07, 0.15) } else { random.range(0.6, 1.0) },
+                soft: if haze { 1.0 } else { 0.35 },
+                age: 0.0,
+                life: if haze { random.range(0.6, 1.3) } else { random.range(0.6, 1.8) },
+                phase: random.range(0.0, TAU),
+            });
+        }
+    }
+
+    fn advance_dust(&mut self, dt: f32) {
+        self.dust_left = DUST_AT_ONCE;
+        let drift = self.breeze() + self.slide_wind;
+        let lift = self.fall_scale();
+        self.dust.retain_mut(|dust| {
+            dust.age += dt;
+            // The smaller, the sooner the air has it, and the slower it sinks.
+            let weight = dust.size.min(4.0);
+            let hold = (dt * (6.5 - weight)).min(1.0);
+            dust.phase += 3.1 * dt;
+            if dust.phase > PI {
+                dust.phase -= TAU;
+            }
+            // Near enough to a sine: a parabola for each half of the wave.
+            let wave = dust.phase * (PI - dust.phase.abs()) * 0.405;
+            let resting = V2::new(drift + 26.0 * wave, -(14.0 + 13.0 * weight) * lift);
+            dust.velocity += (resting - dust.velocity) * hold;
+            dust.position += dust.velocity * dt;
+            dust.age < dust.life
+        });
     }
 
     fn advance_motes(&mut self, dt: f32) {
@@ -3138,9 +3295,35 @@ fn motion(flake: &Flake) -> V2 {
         let sway = flake.phase.cos() * flake.sway_amount * 0.3;
         return V2::new(flake.velocity.x + sway, flake.velocity.y * (1.0 + 0.1 * (flake.phase * 2.0).sin()));
     }
+    if flake.leaf <= 0.0 {
+        // Snow and rain are thousands at once: their three waves are worked out together.
+        let waves = sines([flake.phase + FRAC_PI_2, flake.phase * 2.3 + FRAC_PI_2, flake.phase * 1.3, 0.0]);
+        return V2::new(flake.velocity.x + (waves[0] + 0.3 * waves[1]) * flake.sway_amount, flake.velocity.y * (1.0 + 0.12 * waves[2]));
+    }
     let sway = (flake.phase.cos() + 0.3 * (flake.phase * 2.3).cos()) * flake.sway_amount;
-    let flutter = if flake.leaf > 0.0 { 0.3 + 1.1 * flake.phase.cos().abs() } else { 1.0 + 0.12 * (flake.phase * 1.3).sin() };
+    let flutter = 0.3 + 1.1 * flake.phase.cos().abs();
     V2::new(flake.velocity.x + sway, flake.velocity.y * flutter)
+}
+
+/// Four sines at once, right to about a hundred thousandth for the angles flakes sway through.
+#[inline(always)]
+fn sines(angles: [f32; 4]) -> [f32; 4] {
+    // Added to a number, leaves no room for its fraction, which rounds it, and whether it is odd in its last bit.
+    const ROUNDER: f32 = 12_582_912.0;
+    angles.map(|angle| {
+        // To within a quarter turn of a multiple of half a turn, every other one of which turns the sine over.
+        let rounded = angle * FRAC_1_PI + ROUNDER;
+        let x = angle - (rounded - ROUNDER) * PI;
+        let q = x * x;
+        let high = q * (q * (q * 2.755_731_9e-6 - 1.984_127e-4) + 8.333_333e-3);
+        let sine = x * (1.0 + q * (high - 0.166_666_67));
+        f32::from_bits(sine.to_bits() ^ (rounded.to_bits() << 31))
+    })
+}
+
+/// How hard snow going off at `velocity` throws up dust: only pouring off an edge, it raises none.
+fn dust_force(velocity: V2) -> f32 {
+    smoothstep(50.0, 340.0, velocity.length())
 }
 
 /// Pulls a velocity toward the cursor's wake, the more the nearer the cursor.
@@ -3256,10 +3439,15 @@ fn restore(ledge: &mut SnowLayer, left: f32, top: f32, columns: usize) {
 
 /// The highest visible snow surface crossed while falling from `from` to `to` at `x`, allowing for the surface moving meanwhile.
 /// Past an edge shared with another display only the ground counts: snow there is the other display's to land.
-fn landing(layers: &[SnowLayer], x: f32, from: f32, to: f32, here: bool, ground: bool) -> Option<(usize, usize)> {
+fn landing(layers: &[SnowLayer], spans: &[Span], x: f32, from: f32, to: f32, here: bool, ground: bool) -> Option<(usize, usize)> {
     let mut hit = None;
     let mut highest = -f32::MAX;
-    for (li, ledge) in layers.iter().enumerate().skip(1).filter(|_| here) {
+    for (li, span) in spans.iter().enumerate().skip(1).filter(|_| here) {
+        // Weighed up all together: which windows a flake is near is anyone's guess, for the processor too.
+        if !((to <= span.high) & (from >= span.low) & (x >= span.left) & (x <= span.right)) {
+            continue;
+        }
+        let ledge = &layers[li];
         let Some(i) = ledge.index(x) else { continue };
         if !ledge.visible[i] {
             continue;
@@ -3271,7 +3459,7 @@ fn landing(layers: &[SnowLayer], x: f32, from: f32, to: f32, here: bool, ground:
             highest = surface;
         }
     }
-    if hit.is_some() || !ground {
+    if hit.is_some() || !ground || to > spans[0].high {
         return hit;
     }
     let ground = &layers[0];

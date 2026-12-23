@@ -241,6 +241,9 @@ final class SnowLayer {
         }
     }
 
+    /// The deepest its snow is now, whatever `top` was at the end of the last step.
+    var highest: Float { heights.max() ?? 0 }
+
     func refreshTop() {
         top = heights.max() ?? 0
     }

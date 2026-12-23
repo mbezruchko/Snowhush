@@ -22,6 +22,11 @@
   const DEPOSITION = 1.1 * BUILDUP;
   const MAX_GRAINS = 4000;
   const MAX_MOTES = 800;
+  /// Fine snow thrown up as a drift is swept or falls apart: how much hangs in the air at most, how much joins it in a
+  /// step, and pieces of it for each square point of snow thrown up.
+  const MAX_DUST = 900;
+  const DUST_AT_ONCE = 40;
+  const DUST_SHARE = 0.22;
   const PHASE_WRAP = 20 * Math.PI;
   const GUST_SWEEP = 0.6;
   const GUST_LENGTH = 2.2;
@@ -46,6 +51,11 @@
     const month = now.getMonth() + 1;
     return month === 10 && now.getDate() >= 30 || month === 11 && now.getDate() === 1 && now.getHours() < 6;
   })();
+  /// New Year, from December 1 until dawn on January 8 as in the app: only its row in the menu here.
+  const newYearTime = (() => {
+    const now = new Date();
+    return !halloweenTime && (now.getMonth() === 11 || now.getMonth() === 0 && (now.getDate() < 8 || now.getDate() === 8 && now.getHours() < 6));
+  })();
   const hint = document.querySelector('.hint');
   const hintText = hint?.textContent;
 
@@ -64,11 +74,13 @@
   const ghostBulk = form => GHOST.size * GHOST.size * 0.04 * ghostHeight(form) / 0.425;
 
   const settings = {
-    mode: 'snow', mixed: false, mix: ['autumn', 'snow'], intensity: 0.5, opacity: 1, halloween: halloweenTime, melt: true,
-    ground: true, dock: true, widgets: true, windows: true, deep: true, behind: false, fullscreen: false, screenshots: false, performance: false, login: false, quit: false,
+    mode: 'snow', mixed: false, mix: ['autumn', 'snow'], intensity: 0.5, opacity: 1, halloween: halloweenTime, newYear: newYearTime, melt: true,
+    // As the wind is set: how strong, from 0 to 1, and which way it blows, in degrees clockwise from straight up.
+    wind: { strength: 0, direction: 90 }, windRandom: false,
+    ground: true, dock: true, widgets: true, windows: true, wallpaper: false, selection: true, deep: true, behind: false, fullscreen: false, screenshots: false, performance: false, login: false, quit: false,
   };
-  /// Whether snow settles anywhere: on the ground, the Dock, widgets or windows.
-  Object.defineProperty(settings, 'accumulate', { get: () => settings.ground || settings.dock || settings.widgets || settings.windows });
+  /// Whether snow settles anywhere: on the ground, the Dock, widgets, windows, the wallpaper or a selection.
+  Object.defineProperty(settings, 'accumulate', { get: () => settings.ground || settings.dock || settings.widgets || settings.windows || settings.wallpaper || settings.selection });
   /// The kinds falling: the two mixed, or the one picked.
   const modesOf = () => settings.mixed ? settings.mix : [settings.mode];
   /// Snow alone falls: the page's own, with its ghosts on Halloween.
@@ -79,6 +91,40 @@
     const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
     return t * t * (3 - 2 * t);
   };
+
+  // MARK: - Wind
+
+  /// The menu's wind at full strength blows across this fast.
+  const WIND_MAX = 150;
+  const WANDER_PERIOD = 45;
+  const wanderSeed = Math.random() * 1000;
+  /// A number from 0 to 1 for `k` and `salt`, the same every time until the page is loaded again.
+  const wanderUnit = (k, salt) => {
+    const wave = Math.sin(k * 127.1 + salt * 311.7 + wanderSeed) * 43758.5453;
+    return wave - Math.floor(wave);
+  };
+  const windVector = ({ strength, direction }) => [strength * Math.sin(direction * Math.PI / 180), strength * Math.cos(direction * Math.PI / 180)];
+
+  /// The wind left to wander, as the app has it: every 45 seconds a new one eases in, mostly sideways, now a lull, now
+  /// and then a gale, and it comes and goes a little in gusts all along.
+  function wanderingWind(time) {
+    const target = k => {
+      const roll = wanderUnit(k, 0), more = wanderUnit(k, 1);
+      const strength = roll < 0.2 ? 0.03 + 0.12 * more : roll < 0.75 ? 0.2 + 0.3 * more : 0.55 + 0.3 * more;
+      const side = wanderUnit(Math.floor(k / 3), 2) < 0.5 ? 1 : -1;
+      const angle = (90 + (wanderUnit(k, 3) < 0.8 ? 30 : 70) * (2 * wanderUnit(k, 4) - 1)) * Math.PI / 180;
+      return [side * strength * Math.sin(angle), strength * Math.cos(angle)];
+    };
+    const k = Math.floor(time / WANDER_PERIOD);
+    const from = target(k - 1), to = target(k);
+    const t = Math.min(1, (time - k * WANDER_PERIOD) / (12 + 8 * wanderUnit(k, 5)));
+    const ease = t * t * t * (t * (6 * t - 15) + 10);
+    const gusts = 1 + 0.12 * Math.sin(time * 0.83) * Math.sin(time * 0.29 + 1.3);
+    return [0, 1].map(axis => (from[axis] + (to[axis] - from[axis]) * ease) * gusts);
+  }
+
+  /// The wind blowing now: x to the right, y up, at most 1 long.
+  const windNow = () => settings.windRandom ? wanderingWind(performance.now() / 1000) : windVector(settings.wind);
 
   // MARK: - Layers
 
@@ -282,6 +328,16 @@
     }
   `;
 
+  // The tile of snow grains the drifts are drawn with, assets/snow.webp: at a point of it, how much of the light from the
+  // upper left reaches the snow there, how much of the sky's, and how far a crumb there stands out, in points.
+  const CRUMBS = `
+    uniform highp sampler2D uSnow;
+    vec3 crumbs(vec2 p) {
+      vec3 t = textureLod(uSnow, vec2(p.x, -p.y) / vec2(512.0, 128.0), 0.0).rgb;
+      return vec3(t.r * 1.25, t.g, t.b * 6.0 - 3.0);
+    }
+  `;
+
   const SPRITE_VERTEX = `#version 300 es
     in vec2 aPosition;
     in vec4 aLook;
@@ -328,6 +384,7 @@
     in float vSpin;
     uniform int uNight;
     uniform vec3 uLamp;
+    ${CRUMBS}
     out vec4 outColor;
     void main() {
       vec2 p = gl_PointCoord - 0.5;
@@ -335,9 +392,13 @@
       float d = r * vGrow;
       float shading = 0.0;
       if (vLump > 0.0) {
-        float angle = atan(p.y, p.x) + vSpin;
-        d /= 1.0 + 0.14 * sin(3.0 * angle) + 0.08 * sin(5.0 * angle + vLump * 21.0) + 0.05 * sin(2.0 * angle + vLump * 9.0);
-        shading = clamp(dot(p * 2.0 * vGrow, vec2(0.45, 0.6)), 0.0, 1.0) * 0.4;
+        // A crumb of the drift it came from, six points of the tile across, tumbling.
+        float c = cos(vSpin), s = sin(vSpin);
+        // Point coordinates run down the page, the tile up.
+        vec2 q = vec2(p.x, -p.y) * 2.0 * vGrow;
+        vec3 crumb = crumbs(vec2(c * q.x - s * q.y, s * q.x + c * q.y) * 3.0 + vLump * vec2(487.0, 113.0));
+        d /= 1.0 + clamp(crumb.z * 0.25, -0.2, 0.25);
+        shading = clamp(dot(q, vec2(0.45, -0.6)) * 0.5 + (0.82 - crumb.y) * 0.6 + (0.47 - crumb.x) * 0.3, 0.0, 1.0);
       }
       float a = (1.0 - smoothstep(mix(0.6, 0.0, vSoft), 1.0, d)) * vAlpha;
       vec3 color = mix(vec3(0.965, 0.975, 0.995), vec3(0.62, 0.67, 0.77), clamp(smoothstep(0.35, 1.0, d) * 0.65 + shading, 0.0, 1.0));
@@ -381,6 +442,9 @@
     uniform float uScale;
     uniform float uTime;
     uniform float uWidth;
+    uniform vec2 uView;
+    // One for a drift along the bottom of the section, which lies behind the glass as at the bottom of a screen.
+    uniform float uGlass;
     uniform int uNight;
     ${LIGHT}
     ${CANDLES}
@@ -400,13 +464,35 @@
       return fract(p.x * p.y);
     }
 
+    // Evener across the plane than hash(), which comes round again every hundred points or so: glints would show it.
+    float scatter(vec2 p) {
+      vec3 q = fract(p.xyx * 0.1031);
+      q += dot(q, q.yzx + 33.33);
+      return fract((q.x + q.y) * q.z);
+    }
+
+    ${CRUMBS}
     void main() {
       float x = vPoint.x - uOrigin.x;
       float y = uOrigin.y - vPoint.y;
       float level = heightAt(0, x);
       float bed = heightAt(1, x);
-      float depth = level - y;
-      float coverage = clamp(depth * uScale + 0.5, 0.0, 1.0)
+      vec2 at = vec2(x, y);
+      float smoothDepth = level - y;
+      float rough = smoothstep(1.0, 6.0, level - bed);
+      // Crumbs stick out no more than 4 points, as far as the quad reaches over the highest snow.
+      if (smoothDepth < -4.5) discard;
+      vec3 crumb = vec3(0.47, 0.82, 0.0);
+      if (rough > 0.0) {
+        // The top of the drift along the bottom of the screen turns away from the viewer: toward its crest the crumbs
+        // lie closer together. A slow sway up and down keeps the tile from being seen to repeat.
+        vec2 lying = at;
+        lying.y += 30.0 * sin(at.x * 0.0043) + (uGlass > 0.0 ? 3.0 * exp(-max(smoothDepth, 0.0) / 6.0) : 0.0);
+        crumb = mix(crumb, crumbs(lying), rough);
+      }
+      // Snow ends in the crumbs themselves rather than a line; a mere dusting stays whole.
+      float depth = smoothDepth + clamp(crumb.z * 1.3, -1.8, 2.2) * (1.0 - smoothstep(1.5, 5.0, smoothDepth));
+      float coverage = clamp(depth * uScale * mix(1.0, 0.65, rough) + 0.5, 0.0, 1.0)
         * clamp((y - bed) * uScale + 0.5, 0.0, 1.0)
         * clamp((level - bed) / 0.75, 0.0, 1.0);
       if (coverage <= 0.0) discard;
@@ -414,14 +500,27 @@
       float slope = (heightAt(0, x + 2.0) - heightAt(0, x - 2.0)) * 0.25;
       float light = dot(normalize(vec2(-slope, 1.0)), normalize(vec2(-0.5, 1.0)));
 
-      vec3 surface = vec3(0.925, 0.94, 0.965);
       vec3 shadow = vec3(0.72, 0.78, 0.88);
-      float shade = (1.0 - exp(-depth / 30.0)) * 0.32 + (1.0 - light) * 0.6 * exp(-depth / 5.0);
-      vec3 color = mix(surface, shadow, clamp(shade, 0.0, 1.0));
-      color = mix(color, vec3(0.975, 0.982, 0.995), exp(-depth * 0.9) * 0.6);
-      color += (hash(floor(gl_FragCoord.xy)) - 0.5) * 0.02;
+      float shade = (1.0 - exp(-max(smoothDepth, 0.0) / 30.0)) * 0.32 + (1.0 - light) * 0.6 * exp(-max(smoothDepth, 0.0) / 5.0);
+      float frame = 0.0;
+      if (uGlass > 0.0) {
+        // Its front rounds down toward the viewer, out of the light, and behind the glass the screen's frame shades
+        // it along the bottom and in the corners.
+        float front = smoothstep(0.0, 1.0, smoothDepth / max(level, 14.0));
+        float side = min(vPoint.x, uView.x - vPoint.x);
+        shade += 0.22 * front * rough;
+        frame = (0.1 * front + 0.2 * exp(-y / 5.0) + 0.2 * exp(-side / 16.0)) * rough;
+      }
+      // The sky lights the hollows cold, the sun the crumbs' upper left sides a little warm, and through the thin crest
+      // it shines right through.
+      vec3 sky = shadow * shadow * vec3(0.72, 0.8, 0.92) * (0.3 + 0.7 * crumb.y) * (1.0 - 0.3 * shade);
+      float sun = crumb.x * (1.0 - 0.9 * shade) + 0.12 * exp(-max(depth, 0.0) / 1.5);
+      vec3 color = min(sqrt(sky + vec3(0.8, 0.735, 0.64) * sun), vec3(1.0)) * (1.0 - frame);
 
-      float seed = hash(floor(gl_FragCoord.xy * 0.5) + 31.7);
+      // Crystals lying on it: some catch a little light, a few flash now and then.
+      float seed = hash(floor(at * 0.5) + 31.7);
+      float glint = smoothstep(0.985, 0.996, scatter(floor(at)));
+      color = mix(color, vec3(1.0), glint * (0.35 + 0.65 * clamp(sun * 1.5, 0.0, 1.0)) * rough);
       float twinkle = 0.0;
       if (seed > 0.992) {
         twinkle = pow(clamp(sin(uTime * (0.6 + seed * 1.8) + seed * 90.0), 0.0, 1.0), 28.0) * exp(-depth / 7.0);
@@ -605,6 +704,18 @@
     return { program: p, uniforms };
   }
 
+  const SNOW_UNIT = 1;
+
+  let tile = null;
+  function snowTile() {
+    if (!tile) {
+      const image = new Image();
+      image.src = 'assets/snow.webp';
+      tile = image.decode().then(() => image);
+    }
+    return tile;
+  }
+
   // MARK: - Scene
 
   // One snowy section of the page: flakes, loose grains, a drift along its bottom and a cap on every
@@ -627,9 +738,12 @@
       this.flakes = [];
       this.grains = [];
       this.motes = [];
+      this.dust = [];
+      this.dustLeft = DUST_AT_ONCE;
       this.cursor = null;
       this.cursorVelocity = [0, 0];
       this.gust = null;
+      this.menuWind = [0, 0];
       this.time = rand(0, 100);
       this.nextGhost = this.time + 2;
       this.visible = false;
@@ -658,6 +772,7 @@
         return;
       }
       this.gl = gl;
+      this.setUpSnow();
       this.spriteBuffer = gl.createBuffer();
       this.spriteVAO = gl.createVertexArray();
       gl.bindVertexArray(this.spriteVAO);
@@ -675,6 +790,31 @@
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    }
+
+    /// The tile of snow grains, on its own texture unit, where the app's simulation finds it too. Smooth snow of the
+    /// same shade stands in until it has loaded.
+    setUpSnow() {
+      const gl = this.gl;
+      const texture = gl.createTexture();
+      const fill = upload => {
+        gl.activeTexture(gl.TEXTURE0 + SNOW_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        upload();
+        gl.activeTexture(gl.TEXTURE0);
+      };
+      fill(() => {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([96, 209, 128, 255]));
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      });
+      snowTile().then(image => fill(() => {
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        // Two pixels to a point, or one, as the page is drawn.
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, (window.devicePixelRatio || 1) < 1.5 ? 1 : 0);
+      })).catch(error => console.warn('Snowhush: smooth snow,', error));
     }
 
     /// Pumpkins in the street's drift and a ghost rising out of it; turned off, the ghost pours back into the drift.
@@ -751,7 +891,13 @@
 
     breeze() {
       const t = this.time;
-      return 10 * Math.sin(t * 0.07) + 6 * Math.sin(t * 0.19 + 1.7) + 3 * Math.sin(t * 0.43 + 4.1);
+      return 10 * Math.sin(t * 0.07) + 6 * Math.sin(t * 0.19 + 1.7) + 3 * Math.sin(t * 0.43 + 4.1) + this.menuWind[0] * WIND_MAX;
+    }
+
+    /// How much faster than in still air things fall in the menu's wind: an updraft holds them back, a downdraft drives them.
+    fallScale() {
+      const up = this.menuWind[1];
+      return up > 0 ? 1 - 0.7 * up : 1 - 1.5 * up;
     }
 
     makeFlake(y) {
@@ -762,7 +908,7 @@
         x: rand(-30, this.width + 30),
         y,
         vx: this.wind() * (0.35 + 0.65 * depth),
-        vy: fall,
+        vy: fall * this.fallScale(),
         fall,
         size: near ? rand(8, 13) : 1.4 + depth * 4.4 + rand(0, 1),
         depth,
@@ -807,11 +953,15 @@
 
     step(dt, pointer) {
       this.time += dt;
+      this.menuWind = windNow();
       this.trackCursor(pointer, dt);
       this.blow(dt);
+      // Where each window's snow tops out: whatever is above can't land on it. Something landed raises it.
+      for (const { layer } of this.ledges) layer.peak = layer.y - layer.h.reduce((top, h) => Math.max(top, h), 0);
       this.advanceFlakes(dt);
       this.advanceGrains(dt);
       this.advanceMotes(dt);
+      this.advanceDust(dt);
       if (this.haunted) this.hauntStep();
       this.settle(dt);
       // No new snow falls until the gust has carried off the last flake, then the snowfall starts again from the top.
@@ -822,6 +972,7 @@
       for (const layer of this.layers) layer.refreshTop();
       if (this.engine) {
         this.engine.windows(ledgesActive() ? this.boxes : [], dt);
+        this.engine.wind(...this.menuWind);
         this.engine.step(dt, this.cursor);
         if (this.retiring !== null && this.time - this.retiring > 5) this.stopEngine();
       }
@@ -879,6 +1030,7 @@
       let highest = Infinity;
       if (ledgesActive()) {
         for (const { layer } of this.ledges) {
+          if (to < layer.peak || from > layer.y + layer.bedDepth) continue;
           const i = layer.index(x);
           if (i < 0) continue;
           const surface = layer.surface(i);
@@ -895,6 +1047,7 @@
 
     advanceFlakes(dt) {
       const wind = this.breeze();
+      const lift = this.fallScale();
       const follow = Math.min(1, dt * 1.2);
       const settle = Math.min(1, dt * 1.6);
       const target = this.blowing ? 0 : this.target();
@@ -918,7 +1071,7 @@
         } else {
           f.vx += (wind * (0.35 + 0.65 * f.depth) - f.vx) * follow;
         }
-        f.vy += (f.fall - f.vy) * settle;
+        f.vy += (f.fall * lift - f.vy) * settle;
         if (wake) {
           const dx = f.x - wake.x, dy = f.y - wake.y;
           const distance = Math.hypot(dx, dy);
@@ -944,6 +1097,7 @@
         if (!gone && f.settles && settings.accumulate && !f.blown) {
           const hit = this.landing(f.x, from, f.y);
           if (hit) {
+            hit.layer.peak = -Infinity;
             const missed = hit.layer.deposit(f.size * f.size * DEPOSITION * hit.layer.fill(hit.i), f.x);
             this.dropPast(hit.layer, missed, f.x, 0);
             gone = true;
@@ -980,6 +1134,7 @@
         let gone = g.x < -10 || g.x > this.width + 10 || g.y > this.height + 20;
         if (!gone && !g.blown && g.vy >= 0) {
           const hit = this.landing(g.x, from, g.y);
+          if (hit) hit.layer.peak = -Infinity;
           if (hit && g.lump) {
             this.burst(g, hit.layer);
             gone = true;
@@ -1016,6 +1171,62 @@
       }
     }
 
+    /// Throws up dust where `area` of snow goes off at a speed, at most `most` pieces: mostly fine crystals, now and then
+    /// a wisp of haze. `force` is how hard it is thrown; snow only pouring off an edge raises none.
+    raiseDust(area, [x, y], [vx, vy], [sx, sy] = [2, 2], force = smoothstep(50, 340, Math.hypot(vx, vy)), most = 10) {
+      // The more of it hangs there already, the less joins it, so there is always some to spare for what comes next.
+      const expected = Math.min(area * DUST_SHARE * force, most) * (1 - this.dust.length / MAX_DUST);
+      if (expected <= 0) return;
+      const count = Math.min(Math.floor(expected + Math.random()), this.dustLeft, MAX_DUST - this.dust.length);
+      this.dustLeft -= count;
+      // The air stops the lightest at once however hard they are thrown.
+      const speed = Math.hypot(vx, vy);
+      const slowed = speed > 900 ? 900 / speed : 1;
+      for (let k = 0; k < count; k++) {
+        const haze = Math.random() < 0.08;
+        const angle = rand(0, 2 * Math.PI);
+        const burst = (24 + speed * slowed * 0.26) * Math.sqrt(Math.random());
+        const carried = slowed * rand(0.1, 1);
+        this.dust.push({
+          x: x + rand(-sx, sx),
+          y: y - rand(0, sy),
+          vx: vx * carried + Math.cos(angle) * burst,
+          vy: vy * carried - (Math.sin(angle) * 0.8 + 0.45) * burst,
+          size: haze ? rand(12, 30) : 1.4 + 2.6 * Math.random() ** 3,
+          alpha: haze ? rand(0.07, 0.15) : rand(0.6, 1),
+          soft: haze ? 1 : 0.35,
+          age: 0,
+          life: haze ? rand(0.6, 1.3) : rand(0.6, 1.8),
+          phase: rand(0, 2 * Math.PI),
+        });
+      }
+    }
+
+    /// Dust soon loses its speed, hangs and drifts down, melting into the air; it lands on nothing.
+    advanceDust(dt) {
+      this.dustLeft = DUST_AT_ONCE;
+      const drift = this.breeze();
+      const lift = this.fallScale();
+      const dust = this.dust;
+      for (let i = dust.length - 1; i >= 0; i--) {
+        const d = dust[i];
+        d.age += dt;
+        if (d.age >= d.life) {
+          dust[i] = dust[dust.length - 1];
+          dust.pop();
+          continue;
+        }
+        // The smaller, the sooner the air has it, and the slower it sinks.
+        const weight = Math.min(d.size, 4);
+        const hold = Math.min(1, dt * (6.5 - weight));
+        d.phase += 3.1 * dt;
+        d.vx += (drift + 26 * Math.sin(d.phase) - d.vx) * hold;
+        d.vy += ((14 + 13 * weight) * lift - d.vy) * hold;
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+      }
+    }
+
     /// A few columns at a time hold together as a lump; the rest pours off as powder.
     throwLump(area, [x, y]) {
       const pieces = Math.floor(area / 90) + 1;
@@ -1044,6 +1255,7 @@
         this.dropPast(layer, layer.deposit((lump.area - crumbs) / 3, x), x, lump.vx * 0.3);
       }
       const surface = layer.surface(layer.clamped(lump.x));
+      this.raiseDust(lump.area * 0.5, [lump.x, surface], [lump.vx * 0.3, -impact * 0.25], [lump.size * 0.6, 3], force);
       this.release(crumbs, [lump.x, surface - 1], [lump.vx * 0.3, -impact * rand(0.08, 0.16)], [lump.size * 0.4, 1], 0.6);
       const count = Math.min(MAX_MOTES - this.motes.length, Math.floor(2 + lump.size * 0.6 * force));
       for (let k = 0; k < count; k++) {
@@ -1091,6 +1303,7 @@
         this.ground.deposit(area, x);
         return;
       }
+      this.raiseDust(area, [x, y], [vx, vy], [sx, sy]);
       const count = Math.min(room, Math.max(1, Math.min(6, Math.floor(area / 3))));
       const share = area / count;
       for (let k = 0; k < count; k++) {
@@ -1131,6 +1344,12 @@
             area += layer.h[i] * COLUMN;
             top = Math.min(top, layer.surface(i));
             bottom = Math.max(bottom, layer.floorY(i));
+          }
+          // It comes away in a cloud of its own dust, all along the window, and draws the dust down after it.
+          if (area > 0) {
+            this.dustLeft = DUST_AT_ONCE;
+            const most = DUST_AT_ONCE * 3 * (end - start) / layer.count;
+            this.raiseDust(area * 0.6, [(layer.centerX(start) + layer.centerX(end - 1)) / 2, bottom], [0, 420], [(end - start) * COLUMN / 2, bottom - top], 0.8, most);
           }
           const cohesion = area > 14 ? rand(0.4, 0.7) : 0;
           for (let i = start; i < end; i++) {
@@ -1226,6 +1445,7 @@
       this.flakes.length = 0;
       this.grains.length = 0;
       this.motes.length = 0;
+      this.dust.length = 0;
       this.ground.clear();
       for (const { layer } of this.ledges) layer.clear();
     }
@@ -1269,7 +1489,10 @@
         return;
       }
       const steps = Math.floor(distance / (r * 0.5)) + 1;
+      // Each stretch of the way throws up its own share of the dust, or the first would take it all.
+      const spare = this.dustLeft;
       for (let s = 1; s <= steps; s++) {
+        this.dustLeft = Math.floor(spare * s / steps) - Math.floor(spare * (s - 1) / steps);
         const p = { x: previous.x + dx * s / steps, y: previous.y + dy * s / steps };
         for (const layer of touched) this.carve(layer, p, [vx, vy], distance / steps, s === steps);
       }
@@ -1326,6 +1549,7 @@
       const length = Math.hypot(offX, offY);
       const outX = length > 0.001 ? offX / length : 0;
       const outY = length > 0.001 ? offY / length : -1;
+      this.raiseDust(area, [ox, oy], [vx * 0.7 + outX * speed * 0.15, vy * 0.7 + outY * speed * 0.15]);
       for (let k = 0; k < count; k++) {
         const scale = rand(0.55, 1.25), push = speed * rand(0.05, 0.25);
         this.grains.push({
@@ -1370,6 +1594,7 @@
       gl.uniform4fv(u['uCandles[0]'], candles);
       gl.uniform1f(u.uCandleTime, this.time % 1000);
       gl.uniform1i(u.uHeights, 0);
+      gl.uniform1i(u.uSnow, SNOW_UNIT);
       gl.activeTexture(gl.TEXTURE0);
       for (const layer of this.layers) {
         if (layer.top <= 0.05) continue;
@@ -1384,13 +1609,14 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.uniform1i(u.uCount, layer.count);
         gl.uniform2f(u.uOrigin, layer.x, layer.y);
-        gl.uniform4f(u.uRect, layer.x, layer.y - layer.top - 2, layer.x + layer.width, layer.y + layer.bedDepth);
+        gl.uniform1f(u.uGlass, layer === this.ground ? 1 : 0);
+        gl.uniform4f(u.uRect, layer.x, layer.y - layer.top - 4, layer.x + layer.width, layer.y + layer.bedDepth);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
 
       if (this.ghost) this.drawGhost(lamp, candles);
       if (this.haunted) this.placeSign();
-      const total = this.flakes.length + this.grains.length + this.motes.length;
+      const total = this.flakes.length + this.grains.length + this.dust.length + this.motes.length;
       if (!total) return;
       if (this.spriteData.length < total * 6) this.spriteData = new Float32Array(Math.ceil(total * 1.5) * 6);
       const data = this.spriteData;
@@ -1401,6 +1627,11 @@
       for (const g of this.grains) {
         data[k++] = g.x; data[k++] = g.y; data[k++] = g.size;
         data[k++] = (g.lump ? 0.97 : g.blown ? 0.8 : 0.95) * settings.opacity; data[k++] = g.lump ? 0.2 : 0.3; data[k++] = g.lump || 0;
+      }
+      for (const d of this.dust) {
+        const t = d.age / d.life;
+        data[k++] = d.x; data[k++] = d.y; data[k++] = d.size * (1 + d.soft * t);
+        data[k++] = d.alpha * Math.min(1, d.age / 0.04) * (1 - t) * (1 - t * t) * settings.opacity; data[k++] = d.soft; data[k++] = 0;
       }
       for (const m of this.motes) {
         const t = m.age / m.life;
@@ -1413,6 +1644,7 @@
       gl.uniform1f(s.uScale, this.dpr);
       gl.uniform1f(s.uTime, this.time % 1000);
       gl.uniform1i(s.uNight, this.night ? 1 : 0);
+      gl.uniform1i(s.uSnow, SNOW_UNIT);
       gl.uniform3f(s.uLamp, ...lamp);
       gl.uniform4fv(s['uCandles[0]'], candles);
       gl.uniform1f(s.uCandleTime, this.time % 1000);
@@ -1688,6 +1920,7 @@
       scene.draw();
       active = true;
     }
+    if (settings.windRandom) drawWindPads();
     if (active && !document.hidden && !reduceMotion.matches) {
       requestAnimationFrame(frame);
     } else {
@@ -1703,16 +1936,21 @@
     requestAnimationFrame(frame);
   }
 
-  // The demo menu keeps the room it takes with every row shown and unfolded, so unfolding a row or switching the
+  // The demo menu keeps the room it takes with every row shown and its tallest one unfolded, so unfolding a row or switching the
   // mode never resizes its section, which would move the drift and everything below.
   function reserveMenuRoom() {
     for (const demo of document.querySelectorAll('.menu-demo')) {
       const folded = [...demo.querySelectorAll('[data-fold]')].map(fold => document.getElementById(fold.getAttribute('aria-controls')));
-      const hidden = [...folded, ...demo.querySelectorAll('.menu-item')].filter(element => element.hidden);
-      for (const element of hidden) element.hidden = false;
+      const rows = [...demo.querySelectorAll('.menu-item')];
+      const were = [...folded, ...rows].map(element => [element, element.hidden]);
+      for (const row of rows) row.hidden = false;
       demo.style.minHeight = '';
-      const height = demo.offsetHeight;
-      for (const element of hidden) element.hidden = true;
+      // Only one row is unfolded at a time.
+      const height = Math.max(...folded.map(open => {
+        for (const element of folded) element.hidden = element !== open;
+        return demo.offsetHeight;
+      }));
+      for (const [element, hidden] of were) element.hidden = hidden;
       demo.style.minHeight = `${height}px`;
     }
   }
@@ -1872,7 +2110,7 @@
   for (const menu of document.querySelectorAll('[data-snow-menu]')) {
     menu.addEventListener('pointerover', event => {
       if (event.pointerType !== 'mouse') return;
-      const item = event.target.closest('.menu-item, .menu-slider');
+      const item = event.target.closest('.menu-item, .menu-slider, .menu-pad');
       if (!item || item.closest('.submenu')) return;
       if (item.matches('[aria-haspopup]')) openSubmenu(item);
       else closeSubmenus(menu);
@@ -1911,6 +2149,12 @@
         const open = item.getAttribute('aria-expanded') !== 'true';
         item.setAttribute('aria-expanded', String(open));
         document.getElementById(item.getAttribute('aria-controls')).hidden = !open;
+        for (const other of menu.querySelectorAll('[data-fold][aria-expanded="true"]')) {
+          if (other === item) continue;
+          other.setAttribute('aria-expanded', 'false');
+          document.getElementById(other.getAttribute('aria-controls')).hidden = true;
+        }
+        drawWindPads();
         return;
       }
       if (item.matches('[aria-haspopup]')) {
@@ -1928,6 +2172,13 @@
         changeModes(toggleMixed);
       } else if (item.dataset.toggle === 'halloween') {
         settings.halloween = !settings.halloween;
+        if (settings.halloween) settings.newYear = false;
+        reflectHalloween();
+        closeSubmenus(menu);
+      } else if (item.dataset.toggle === 'newYear') {
+        // Turning it on puts Halloween away, as in the app.
+        settings.newYear = !settings.newYear;
+        if (settings.newYear) settings.halloween = false;
         reflectHalloween();
         closeSubmenus(menu);
       } else if (item.dataset.toggle) {
@@ -1941,6 +2192,7 @@
       }
       if (item.dataset.action) closeSubmenus(menu);
       if (item.dataset.action === 'clear') clearSnow();
+      if (item.dataset.action === 'windReset') setWind({ strength: 0, direction: 90 });
       if (ledgesBefore && !ledgesActive()) scenes.forEach(scene => scene.shed());
       document.body.classList.toggle('snow-behind', settings.behind);
       syncEngines();
@@ -1952,6 +2204,102 @@
 
     document.addEventListener('pointerdown', event => {
       if (!menu.contains(event.target)) closeSubmenus(menu);
+    });
+  }
+
+  // MARK: - Wind pad
+
+  const PAD_HANDLE = 11;
+
+  /// Blows as set from now on, however it wandered before.
+  function setWind(wind) {
+    settings.wind = wind;
+    settings.windRandom = false;
+    settings.quit = false;
+    reflect();
+    wake();
+  }
+
+  function windSummary({ strength, direction }) {
+    if (strength <= 0) return 'Calm';
+    return `${Math.round(strength * 100)}% ${'↑↗→↘↓↙←↖'[Math.floor((direction + 22.5) / 45) % 8]}`;
+  }
+
+  /// How far full strength reaches from the middle of the pad, across and up and down.
+  const padReach = pad => [pad.clientWidth / 2 - PAD_HANDLE - 5, pad.clientHeight / 2 - PAD_HANDLE - 5];
+
+  /// The dots, and an arrow out from the middle along the wind to where the pad puts its strength.
+  function drawWindPads() {
+    const [x, y] = windNow();
+    const strength = Math.hypot(x, y);
+    for (const pad of document.querySelectorAll('[data-wind-pad]')) {
+      if (!pad.firstChild) pad.innerHTML = '<svg aria-hidden="true"></svg>';
+      const width = pad.clientWidth, height = pad.clientHeight;
+      if (!width) continue;
+      const [across, down] = padReach(pad);
+      const columns = Math.max(1, Math.round(across / (down / 3)));
+      let marks = '';
+      for (let i = -columns; i <= columns; i++) {
+        for (let j = -3; j <= 3; j++) marks += `<circle cx="${width / 2 + i * across / columns}" cy="${height / 2 + j * down / 3}" r="1.5" opacity="0.3"/>`;
+      }
+      const share = Math.max(Math.abs(x) / across, Math.abs(y) / down);
+      const out = share > 0 ? strength / share : 0;
+      const dx = x * out, dy = -y * out;
+      const length = Math.hypot(dx, dy);
+      let arrow = '<circle r="3.5"/>';
+      if (length > 0.5) {
+        const head = Math.min(9, length * 0.7), wing = head * 0.62;
+        const ax = dx / length, ay = dy / length;
+        const bx = dx - ax * head, by = dy - ay * head;
+        arrow = `<path d="M0 0L${bx + ax} ${by + ay}" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>`
+          + `<path d="M${dx} ${dy}L${bx - ay * wing} ${by + ax * wing}L${bx + ay * wing} ${by - ax * wing}Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>`;
+      }
+      const svg = pad.firstChild;
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+      svg.setAttribute('fill', 'currentColor');
+      svg.innerHTML = `${marks}<g transform="translate(${width / 2} ${height / 2})"><circle cx="${dx}" cy="${dy}" r="${PAD_HANDLE}" opacity="${pad.classList.contains('dragging') ? 0.28 : 0.16}"/>${arrow}</g>`;
+    }
+  }
+
+  for (const pad of document.querySelectorAll('[data-wind-pad]')) {
+    /// Strength in steps of 5%, calm near the middle, the direction caught on the eight compass points near one.
+    const follow = event => {
+      const box = pad.getBoundingClientRect();
+      const [across, down] = padReach(pad);
+      const x = event.clientX - box.left - box.width / 2, y = box.top + box.height / 2 - event.clientY;
+      const strength = Math.round(Math.min(Math.max(Math.abs(x) / across, Math.abs(y) / down), 1) * 20) / 20;
+      if (strength < 0.1) {
+        setWind({ strength: 0, direction: settings.wind.direction });
+        return;
+      }
+      let direction = Math.atan2(x, y) * 180 / Math.PI;
+      const compass = Math.round(direction / 45) * 45;
+      direction = Math.abs(direction - compass) < 5 ? compass : Math.round(direction);
+      setWind({ strength, direction: (direction + 360) % 360 });
+    };
+    pad.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      pad.setPointerCapture(event.pointerId);
+      pad.classList.add('dragging');
+      follow(event);
+    });
+    pad.addEventListener('pointermove', event => {
+      if (pad.classList.contains('dragging')) follow(event);
+    });
+    const release = () => {
+      pad.classList.remove('dragging');
+      drawWindPads();
+    };
+    pad.addEventListener('pointerup', release);
+    pad.addEventListener('pointercancel', release);
+    pad.addEventListener('dblclick', () => setWind({ strength: 0, direction: 90 }));
+    // Up and down change how strong it blows, left and right which way.
+    pad.addEventListener('keydown', event => {
+      const stronger = { ArrowUp: 1, ArrowDown: -1 }[event.key] ?? 0, turn = { ArrowRight: 45, ArrowLeft: -45 }[event.key] ?? 0;
+      if (!stronger && !turn) return;
+      event.preventDefault();
+      const { strength, direction } = settings.wind;
+      setWind({ strength: Math.min(Math.max(Math.round(strength * 20 + stronger) / 20, 0), 1), direction: (direction + turn + 360) % 360 });
     });
   }
 
@@ -2060,11 +2408,20 @@
       if (name) item.textContent = name;
       // Rain splashes on the ground whatever Ground says.
       if (['ground', 'melt'].includes(item.dataset.toggle) || item.dataset.action === 'clear') item.hidden = heaps.length === 0;
-      if (item.dataset.toggle === 'halloween') item.setAttribute('aria-disabled', String(!onlySnow()));
+      if (['halloween', 'newYear'].includes(item.dataset.toggle)) item.setAttribute('aria-disabled', String(!onlySnow()));
       if (item.dataset.toggle) item.setAttribute('aria-checked', String(settings[item.dataset.toggle]));
       if (item.dataset.toggle === 'melt') item.setAttribute('aria-disabled', String(!settings.accumulate));
+      if (item.dataset.toggle === 'fullscreen') item.setAttribute('aria-disabled', String(settings.behind));
+      if (item.dataset.action === 'windReset') item.setAttribute('aria-disabled', String(!settings.windRandom && settings.wind.strength <= 0));
       if (item.dataset.toggle === 'windows') item.setAttribute('aria-disabled', String(settings.behind));
     }
+    const blowing = settings.windRandom ? 'Random' : windSummary(settings.wind);
+    for (const element of document.querySelectorAll('[data-snow-menu] [data-wind]')) element.textContent = blowing;
+    for (const pad of document.querySelectorAll('[data-wind-pad]')) {
+      pad.setAttribute('aria-valuenow', String(Math.round(settings.wind.strength * 100)));
+      pad.setAttribute('aria-valuetext', blowing);
+    }
+    drawWindPads();
     const tiles = [...document.querySelectorAll('[data-snow-menu] .menu-tile')].filter(tile => !tile.hidden);
     const lit = tiles.filter(tile => settings[tile.dataset.toggle]);
     // Some on, the row shows their icons rather than their names, which would widen the menu.
