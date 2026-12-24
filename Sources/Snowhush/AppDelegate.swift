@@ -14,21 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     private var halloween = false
     private var newYear = false
     private var statusItem: NSStatusItem!
-    private let intensitySlider = MenuSlider(range: 0...1)
-    private let opacitySlider = MenuSlider(range: Preferences.opacityRange, captioned: false)
-    private var opacityItem: NSMenuItem!
-    private let opacityRow = MenuDisclosure()
-    private var opacitySliderItem: NSMenuItem!
-    private var windItem: NSMenuItem!
-    private let windRow = MenuDisclosure()
-    private let windPad = MenuWindPad()
-    private var windPadItem: NSMenuItem!
-    private let windButtons = MenuWindButtons()
-    private var windButtonsItem: NSMenuItem!
-    private var accumulateItem: NSMenuItem!
-    private let accumulateRow = MenuDisclosure()
-    private var surfacesItem: NSMenuItem!
-    private let surfacePicker = SurfacePicker()
+    private let scene = MenuScene()
     private var meltItem: NSMenuItem!
     private var clearItem: NSMenuItem!
     private var halloweenItem: NSMenuItem!
@@ -44,8 +30,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     private var fightNotice: String?
     private var fightNoticeTimer: Timer?
     private var fightLeaveItem: NSMenuItem?
-    private var mixedItem: NSMenuItem!
-    private var modeItems: [(item: NSMenuItem, mode: Mode)] = []
     private var maxPerformanceItem: NSMenuItem!
     private var behindWindowsItem: NSMenuItem!
     private var fullScreenItem: NSMenuItem!
@@ -87,6 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self)
         statusItem = makeStatusItem()
         updateStatusIcon()
+        // Ready before the menu first opens.
+        pictureDesktop(staying: false)
         refreshHalloween()
         halloweenTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.refreshHalloween() }
         observeSystem()
@@ -176,78 +162,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         menu.delegate = self
         menu.autoenablesItems = false
 
-        menu.addItem(.sectionHeader(title: tr("intensity")))
-        intensitySlider.changed = { [unowned self] in select(intensity: $0) }
-        let intensityItem = NSMenuItem()
-        intensityItem.view = intensitySlider
-        menu.addItem(intensityItem)
-        // Opacity is set once and left, so it folds away like Accumulate, its value on the row.
-        opacityItem = menu.addItem(withTitle: tr("opacity"), action: nil, keyEquivalent: "")
-        opacityItem.view = opacityRow
-        opacityRow.summaryWhileOpen = true
-        opacityRow.toggled = { [unowned self] in
-            opacityRow.open.toggle()
-            opacitySliderItem.isHidden = !opacityRow.open
-        }
-        opacitySlider.changed = { [unowned self] opacity in
-            Preferences.fallingOpacity = opacity
-            for snow in screens { snow.simulation.fallingOpacity = Float(opacity) }
-            opacityRow.summary = MenuSlider.percent(opacity)
-        }
-        opacitySliderItem = NSMenuItem()
-        opacitySliderItem.view = opacitySlider
-        opacitySliderItem.isHidden = true
-        menu.addItem(opacitySliderItem)
-        accumulateItem = menu.addItem(withTitle: tr("accumulate"), action: nil, keyEquivalent: "")
-        accumulateItem.view = accumulateRow
-        accumulateRow.toggled = { [unowned self] in
-            accumulateRow.open.toggle()
-            surfacesItem.isHidden = !accumulateRow.open
-            if !accumulateRow.open { accumulateRow.fit(accumulateItem.title, least: surfacePicker.frame.width) }
-        }
-        surfacesItem = NSMenuItem()
-        surfacesItem.view = surfacePicker
-        surfacesItem.isHidden = true
-        surfacePicker.toggled = { [unowned self] surface in toggle(surface) }
-        menu.addItem(surfacesItem)
-        windItem = menu.addItem(withTitle: tr("wind"), action: nil, keyEquivalent: "")
-        windItem.view = windRow
-        windRow.summaryWhileOpen = true
-        windRow.toggled = { [unowned self] in
-            windRow.open.toggle()
-            windPadItem.isHidden = !windRow.open
-            windButtonsItem.isHidden = !windRow.open
-        }
-        windPad.changed = { [unowned self] wind in
+        scene.toggled = { [unowned self] in toggle($0) }
+        scene.changed = { [unowned self] wind in
             Preferences.wind = wind
             for snow in screens { snow.simulation.wind = wind.vector }
-            windRow.summary = wind.summary
-            refreshWindReset()
+            refreshWindBar()
         }
-        windPad.stoppedWandering = { [unowned self] in wander(false) }
-        windPadItem = NSMenuItem()
-        windPadItem.view = windPad
-        windPadItem.isHidden = true
-        menu.addItem(windPadItem)
-        windButtons.toggled = { [unowned self] in wander($0) }
-        windButtons.reset = { [unowned self] in resetWind() }
-        windButtonsItem = NSMenuItem()
-        windButtonsItem.view = windButtons
-        windButtonsItem.isHidden = true
-        menu.addItem(windButtonsItem)
-        let modes = NSMenu()
-        modes.autoenablesItems = false
-        mixedItem = toggle(tr("mixed"), #selector(toggleMixed), to: modes)
-        modes.addItem(.separator())
-        modeItems = Mode.allCases.map { mode in
-            let item = toggle(tr(mode.key), #selector(chooseMode), to: modes)
-            (item.view as? MenuToggle)?.staysOpen = { Preferences.mixed }
-            return (item, mode)
+        scene.stoppedWandering = { [unowned self] in wander(false) }
+        scene.wandered = { [unowned self] in scene.windBar.summary = $0.summary }
+        scene.modeStrip.picked = { [unowned self] in choose($0) }
+        scene.modeStrip.toggledMixed = { [unowned self] in toggleMixed() }
+        scene.intensityLevel.changed = { [unowned self] in select(intensity: $0) }
+        scene.opacityLevel.changed = { [unowned self] opacity in
+            Preferences.fallingOpacity = opacity
+            scene.opacity = opacity
+            for snow in screens { snow.simulation.fallingOpacity = Float(opacity) }
         }
-        modes.addItem(.separator())
-        halloweenItem = add(tr("halloween"), #selector(toggleHalloween), to: modes)
-        newYearItem = add(tr("newyear"), #selector(toggleNewYear), to: modes)
-        menu.addItem(withTitle: tr("mode"), action: nil, keyEquivalent: "").submenu = modes
+        scene.windBar.toggled = { [unowned self] in wander($0) }
+        scene.windBar.reset = { [unowned self] in resetWind() }
+        let sceneItem = NSMenuItem()
+        sceneItem.view = scene
+        menu.addItem(sceneItem)
+        menu.addItem(.separator())
+        clearItem = add(tr("clear.snow"), #selector(clearSnow), to: menu)
         let fight = NSMenu()
         fight.autoenablesItems = false
         let status = fight.addItem(withTitle: "", action: nil, keyEquivalent: "")
@@ -261,10 +198,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         fightRow.submenu = fight
         fightRow.attributedTitle = Shimmer.title(tr("fight"), phase: 0)
         fightItem = fightRow
-        clearItem = add(tr("clear.snow"), #selector(clearSnow), to: menu)
         menu.addItem(.separator())
         let settings = NSMenu()
         settings.autoenablesItems = false
+        settings.addItem(.sectionHeader(title: tr("mode")))
+        halloweenItem = toggle(tr("halloween"), #selector(toggleHalloween), to: settings)
+        newYearItem = toggle(tr("newyear"), #selector(toggleNewYear), to: settings)
+        settings.addItem(.separator())
         settings.addItem(.sectionHeader(title: tr("behavior")))
         meltItem = toggle(tr("melt.snow"), #selector(toggleMeltSnow), to: settings)
         deepInteractionItem = toggle(tr("deep"), #selector(toggleDeepInteraction), to: settings)
@@ -330,19 +270,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        intensitySlider.value = Preferences.intensity
-        opacitySlider.value = Preferences.fallingOpacity
-        opacityRow.summary = MenuSlider.percent(Preferences.fallingOpacity)
-        opacityRow.fit(opacityItem.title, least: 0)
-        if !Preferences.windRandom { windPad.wind = Preferences.wind }
-        windPad.wanders = Preferences.windRandom
-        windButtons.isRandom = Preferences.windRandom
-        windRow.summary = Preferences.windRandom ? tr("random") : Preferences.wind.summary
-        windRow.fit(windItem.title, least: 0)
-        refreshWindReset()
         let modes = Mode.allCases.filter(Preferences.modes.contains)
-        mixedItem.state = Preferences.mixed ? .on : .off
-        for (item, mode) in modeItems { item.state = modes.contains(mode) ? .on : .off }
+        scene.intensity = Preferences.intensity
+        scene.opacity = Preferences.fallingOpacity
+        scene.modes = modes
+        scene.modeStrip.modes = modes
+        scene.modeStrip.mixed = Preferences.mixed
+        if !Preferences.windRandom { scene.wind = Preferences.wind }
+        scene.wanders = Preferences.windRandom
+        refreshWindBar()
         // Rain neither heaps up nor lies about to clear away.
         let heaps = modes.filter { $0 != .rain }
         meltItem.isHidden = heaps.isEmpty
@@ -350,17 +286,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         meltItem.title = tr(heaps.contains(.snow) ? "melt.snow" : heaps == [.blossom] ? "melt.blossom" : "melt.autumn")
         clearItem.title = tr("clear", heaps)
         (meltItem.view as? MenuToggle)?.fit(meltItem.title)
-        // Top to bottom, as they lie on the screen, the wallpaper behind them all first. Rain splashes on the ground
-        // whatever it says.
-        let choices: [Surfaces] = [.wallpaper, .selection, .widgets, .windows, .dock] + (heaps.isEmpty ? [] : [.ground])
-        if surfacePicker.choices != choices { surfacePicker.choices = choices }
-        surfacePicker.on = surfaces
-        let lit = choices.filter(surfaces.contains)
-        let every = lit.count == choices.count
-        accumulateRow.summary = every ? tr("all") : lit.isEmpty ? tr("off") : ""
-        accumulateRow.summaryIcons = every || lit.isEmpty ? [] : lit
-        // Unfolded, the summary isn't shown: the menu keeps its width while the icons are switched.
-        if !accumulateRow.open { accumulateRow.fit(accumulateItem.title, least: surfacePicker.frame.width) }
+        // Rain splashes on the ground whatever it says.
+        scene.choices = [.wallpaper, .selection, .widgets, .windows, .dock] + (heaps.isEmpty ? [] : [.ground])
+        scene.on = surfaces
         meltItem.state = thaws ? .on : .off
         meltItem.isEnabled = !surfaces.isEmpty
         deepInteractionItem.state = Preferences.depth ? .on : .off
@@ -381,15 +309,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     /// Lets the wind wander on its own, or has it blow as set.
     private func wander(_ on: Bool) {
         Preferences.windRandom = on
-        windButtons.isRandom = on
-        windPad.wanders = on
-        if !on { windPad.wind = Preferences.wind }
+        scene.wanders = on
+        if !on { scene.wind = Preferences.wind }
         for snow in screens {
             snow.simulation.windWanders = on
             if !on { snow.simulation.wind = Preferences.wind.vector }
         }
-        windRow.summary = on ? tr("random") : Preferences.wind.summary
-        refreshWindReset()
+        refreshWindBar()
     }
 
     /// Back to the default: calm, set by hand.
@@ -398,13 +324,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         wander(false)
     }
 
-    /// Reset is there only while the wind is off its default.
-    private func refreshWindReset() {
-        windButtons.canReset = Preferences.windRandom || Preferences.wind.strength > 0
+    /// The wind as it blows now; Reset is there only while it is off its default.
+    private func refreshWindBar() {
+        scene.windBar.isRandom = Preferences.windRandom
+        scene.windBar.canReset = Preferences.windRandom || Preferences.wind.strength > 0
+        scene.windBar.summary = scene.wind.summary
+    }
+
+    /// Brings every row of the open menu up to date after one of them changed something.
+    private func refreshMenu() {
+        guard let menu = statusItem.menu else { return }
+        menuNeedsUpdate(menu)
+        menu.items.forEach { $0.view?.needsDisplay = true }
     }
 
     private func select(intensity: Double) {
         Preferences.intensity = intensity
+        scene.intensity = intensity
         for snow in screens { snow.simulation.intensity = Float(intensity) }
         updateStatusIcon()
     }
@@ -420,10 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         }
         Marquee.enabled = surfaces.contains(.selection)
         if surfaces.isDisjoint(with: .tracked) { screens.forEach { $0.dropWindowSnow() } }
-        if let menu = statusItem.menu {
-            menuNeedsUpdate(menu)
-            menu.items.forEach { $0.view?.needsDisplay = true }
-        }
+        refreshMenu()
     }
 
     @objc private func toggleMeltSnow() {
@@ -484,8 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     }
 
     /// Mixed, a third mode picked takes the place of the one picked before the other.
-    @objc private func chooseMode(_ sender: NSMenuItem) {
-        guard let mode = modeItems.first(where: { $0.item === sender })?.mode else { return }
+    private func choose(_ mode: Mode) {
         if Preferences.mixed {
             let mix = Preferences.mix
             guard !mix.contains(mode) else { return }
@@ -498,7 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     }
 
     /// Mixed, the mode picked last falls along with the one picked before it; unmixed, it falls alone.
-    @objc private func toggleMixed() {
+    private func toggleMixed() {
         Preferences.mixed.toggle()
         let mode = Preferences.mode
         if Preferences.mixed, !Preferences.mix.contains(mode) {
@@ -515,6 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         let direction = screens.first?.simulation.breezeDirection ?? -1
         let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for snow in screens { snow.simulation.switchMode(to: Preferences.modes, direction: direction, calm: calm) }
+        refreshMenu()
     }
 
     @objc private func toggleMaxPerformance() {
@@ -544,11 +477,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         refreshHalloween()
     }
 
-    /// While the menu is open, and only then, the wind pad follows a wandering wind and the snowball fight's name
-    /// shimmers.
+    /// While the menu is open, and only then, the scene moves and the snowball fight's name shimmers.
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
-        windPad.showing = true
+        scene.showing = true
+        pictureDesktop(staying: true)
         guard let item = fightItem, shimmerTimer == nil else { return }
         let start = CACurrentMediaTime()
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { _ in
@@ -558,9 +491,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         shimmerTimer = timer
     }
 
+    /// Has the menu's scene show the wallpaper of the screen the menu opens on.
+    private func pictureDesktop(staying: Bool) {
+        guard let screen = statusItem.button?.window?.screen ?? NSScreen.main,
+              let snow = screens.first(where: { $0.displayID == screen.displayID }) ?? screens.first else { return }
+        scene.wallpaper.update(for: screen, columnWidth: snow.simulation.columnWidth, staying: staying)
+    }
+
     func menuDidClose(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
-        windPad.showing = false
+        scene.showing = false
+        scene.wallpaper.stop()
         shimmerTimer?.invalidate()
         shimmerTimer = nil
     }
@@ -661,8 +602,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         statusItem.button?.image = Self.icon(halloween: halloween, newYear: newYear, dimmed: Preferences.intensity <= 0)
     }
 
-    private static let symbol: [Mode: String] = [.snow: "snowflake", .autumn: "leaf", .rain: "cloud.rain"]
-
     /// The integrated GPU on a Mac with two: asking for the default device would wake the discrete one and hold it
     /// awake for as long as the snow falls. The devices left unused are let go before the discrete GPU powers up.
     private static func lowPowerDevice() -> MTLDevice? {
@@ -671,7 +610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
 
     private static func icon(halloween: Bool, newYear: Bool, dimmed: Bool) -> NSImage? {
         let image = halloween ? Halloween.icon : newYear ? NewYear.icon : Preferences.mode == .blossom ? Blossom.icon
-            : NSImage(systemSymbolName: Self.symbol[Preferences.mode] ?? "snowflake", accessibilityDescription: "Snowhush")
+            : NSImage(systemSymbolName: Preferences.mode.symbol ?? "snowflake", accessibilityDescription: "Snowhush")
         guard dimmed, let image else { return image }
         // Dimmed by hand: the button's appearsDisabled also disables the slider in its menu, so Off could not be left.
         let faded = NSImage(size: image.size, flipped: false) { rect in
