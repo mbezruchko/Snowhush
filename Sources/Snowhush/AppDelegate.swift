@@ -15,8 +15,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     private var newYear = false
     private var statusItem: NSStatusItem!
     private let scene = MenuScene()
-    private let intensitySlider = MenuSlider(title: tr("intensity"), range: 0...1)
-    private let opacitySlider = MenuSlider(title: tr("opacity"), range: Preferences.opacityRange)
     private var meltItem: NSMenuItem!
     private var clearItem: NSMenuItem!
     private var halloweenItem: NSMenuItem!
@@ -174,20 +172,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         scene.wandered = { [unowned self] in scene.windBar.summary = $0.summary }
         scene.modeStrip.picked = { [unowned self] in choose($0) }
         scene.modeStrip.toggledMixed = { [unowned self] in toggleMixed() }
-        intensitySlider.changed = { [unowned self] in select(intensity: $0) }
-        opacitySlider.changed = { [unowned self] opacity in
+        scene.intensityLevel.changed = { [unowned self] in select(intensity: $0) }
+        scene.opacityLevel.changed = { [unowned self] opacity in
             Preferences.fallingOpacity = opacity
             scene.opacity = opacity
             for snow in screens { snow.simulation.fallingOpacity = Float(opacity) }
         }
-        MenuSlider.align([intensitySlider, opacitySlider])
         scene.windBar.toggled = { [unowned self] in wander($0) }
         scene.windBar.reset = { [unowned self] in resetWind() }
-        for view in [scene, intensitySlider, opacitySlider] as [NSView] {
-            let row = NSMenuItem()
-            row.view = view
-            menu.addItem(row)
-        }
+        let sceneItem = NSMenuItem()
+        sceneItem.view = scene
+        menu.addItem(sceneItem)
         menu.addItem(.separator())
         clearItem = add(tr("clear.snow"), #selector(clearSnow), to: menu)
         let fight = NSMenu()
@@ -276,8 +271,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         let modes = Mode.allCases.filter(Preferences.modes.contains)
-        intensitySlider.value = Preferences.intensity
-        opacitySlider.value = Preferences.fallingOpacity
         scene.intensity = Preferences.intensity
         scene.opacity = Preferences.fallingOpacity
         scene.modes = modes

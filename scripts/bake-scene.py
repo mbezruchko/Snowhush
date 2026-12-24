@@ -19,7 +19,7 @@ from scipy.ndimage import gaussian_filter, map_coordinates, zoom
 
 OUT = Path(sys.argv[1])
 #: The scene in points, and how many samples go to a point each way.
-WIDTH, HEIGHT, SAMPLES = 296, 254, 6
+WIDTH, HEIGHT, SAMPLES = 368, 250, 6
 #: The land, in metres across and cells across.
 LAND, CELLS = 9000.0, 4096
 CELL = LAND / CELLS
@@ -104,7 +104,7 @@ def map_shift(a, dz, dx):
 def look(height):
     """For every sample of the picture the cell of land it sees, or NaN for sky, and how far off that is."""
     wide, high = WIDTH * SAMPLES, HEIGHT * SAMPLES
-    focal = wide / 2 / np.tan(np.radians(27))
+    focal = wide / 2 / np.tan(np.radians(31))
     horizon = high * 0.57
     eye = np.array([LAND / 2, 520.0, 60.0])
     depths = 260 * (LAND / 260 * 0.985) ** np.linspace(0, 1, 3200)

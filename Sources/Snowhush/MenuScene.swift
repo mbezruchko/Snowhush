@@ -16,6 +16,9 @@ final class MenuScene: NSView {
     /// What falls and how the wind blows, picked in the scene itself.
     let modeStrip = MenuModes()
     let windBar = MenuWind()
+    /// How much falls, up the left side, and how see-through it is, up the right.
+    let intensityLevel = MenuLevel(name: tr("intensity"), symbol: "aqi.medium", least: 0)
+    let opacityLevel = MenuLevel(name: tr("opacity"), symbol: "circle.lefthalf.filled", least: Preferences.opacityRange.lowerBound)
 
     /// What the desktop is pictured with.
     let wallpaper = MenuWallpaper()
@@ -26,7 +29,7 @@ final class MenuScene: NSView {
             guard choices != oldValue else { return }
             hovered = nil
             redraw()
-            setAccessibilityChildren([modeStrip, dial, windBar] + choices.map { surface in
+            setAccessibilityChildren([modeStrip, dial, windBar, intensityLevel, opacityLevel] + choices.map { surface in
                 let thing = Thing(surface)
                 thing.setAccessibilityParent(self)
                 return thing
@@ -46,10 +49,14 @@ final class MenuScene: NSView {
     var intensity = 0.5 {
         didSet {
             flakes.intensity = intensity
+            intensityLevel.value = intensity
         }
     }
     var opacity = 1.0 {
-        didSet { flakes.opacity = opacity }
+        didSet {
+            flakes.opacity = opacity
+            opacityLevel.value = opacity
+        }
     }
     var wind = Wind.calm {
         didSet {
@@ -69,8 +76,9 @@ final class MenuScene: NSView {
     private var hovered: Surfaces? {
         didSet { if hovered != oldValue { words.needsDisplay = true } }
     }
-    /// The button of the modes or the wind under the pointer: its name, and where its middle is across the view.
-    private var pointed: (name: String, x: CGFloat)? {
+    /// The control under the pointer: what to say of it, where in the picture, and which part of the words goes there, from
+    /// 0 for their start to 1 for their end.
+    private var pointed: (name: String, at: CGPoint, anchor: CGFloat)? {
         didSet { words.needsDisplay = true }
     }
     private var dragging = false {
@@ -92,9 +100,11 @@ final class MenuScene: NSView {
     private static let inset: CGFloat = 12
     private static let top: CGFloat = 7
     private static let bottom: CGFloat = 6
-    fileprivate static let middle = CGPoint(x: 234, y: 78)
+    fileprivate static let middle = CGPoint(x: 280, y: 94)
+    /// How far down the upright sliders start.
+    private static let sides: CGFloat = 52
     /// How far out the wind is at its strongest.
-    fileprivate static let reach: CGFloat = 28
+    fileprivate static let reach: CGFloat = 30
 
     init() {
         let picture = MenuPicture.size
@@ -108,9 +118,14 @@ final class MenuScene: NSView {
             view.autoresizingMask = [.width, .height]
             addSubview(view)
         }
-        for view in [modeStrip, windBar] { addSubview(view) }
-        modeStrip.pointed = { [unowned self] in pointed = $0 }
-        windBar.pointed = { [unowned self] in pointed = $0 }
+        for view in controls { addSubview(view) }
+        modeStrip.pointed = { [unowned self] in pointed = $0.map { ($0.name, CGPoint(x: $0.x - placement.tx, y: 51), 0.5) } }
+        windBar.pointed = { [unowned self] in pointed = $0.map { ($0.name, CGPoint(x: $0.x - placement.tx, y: 51), 0.5) } }
+        // Beside the column, as high as it is filled.
+        intensityLevel.pointed = { [unowned self] in pointed = $0.map { ($0.name, CGPoint(x: 42, y: Self.sides + min(max($0.y, 9), 139)), 0) } }
+        opacityLevel.pointed = { [unowned self] in
+            pointed = $0.map { ($0.name, CGPoint(x: MenuPicture.size.width - 42, y: Self.sides + min(max($0.y, 9), 139)), 1) }
+        }
         wallpaper.changed = { [unowned self] in desktop.needsDisplay = true }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -123,11 +138,15 @@ final class MenuScene: NSView {
 
     override var isFlipped: Bool { true }
 
+    private var controls: [NSView] { [modeStrip, windBar, intensityLevel, opacityLevel] }
+
     override func layout() {
         super.layout()
-        let left = placement.tx
-        modeStrip.setFrameOrigin(NSPoint(x: left + 8, y: Self.top + 8))
-        windBar.setFrameOrigin(NSPoint(x: left + MenuPicture.size.width - 8 - windBar.frame.width, y: Self.top + 8))
+        let left = placement.tx, right = left + MenuPicture.size.width
+        modeStrip.setFrameOrigin(NSPoint(x: left + 10, y: Self.top + 10))
+        windBar.setFrameOrigin(NSPoint(x: right - 10 - windBar.frame.width, y: Self.top + 10))
+        intensityLevel.setFrameOrigin(NSPoint(x: left + 10, y: Self.top + Self.sides))
+        opacityLevel.setFrameOrigin(NSPoint(x: right - 10 - opacityLevel.frame.width, y: Self.top + Self.sides))
     }
 
     // MARK: - Pointer
@@ -135,7 +154,7 @@ final class MenuScene: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard frame.contains(point) else { return nil }
         let inside = convert(point, from: superview)
-        return [modeStrip, windBar].first { $0.frame.contains(inside) } ?? self
+        return controls.first { $0.frame.contains(inside) } ?? self
     }
 
     override func updateTrackingAreas() {
@@ -210,9 +229,9 @@ final class MenuScene: NSView {
             thing
         } else if Self.isDial(point) {
             nil
-        } else if point.y > 194, choices.contains(.ground) {
+        } else if point.y > 229, choices.contains(.ground) {
             .ground
-        } else if point.y > 110 {
+        } else if point.y > 128 {
             .wallpaper
         } else {
             nil
@@ -390,8 +409,7 @@ final class MenuScene: NSView {
             context.concatenate(scene.placement)
             dial(scene, context)
             if let hovered = scene.hovered { name(hovered, context) }
-            // Under the button it names.
-            if let pointed = scene.pointed { chip(pointed.name, at: CGPoint(x: pointed.x - scene.placement.tx, y: 49)) }
+            if let pointed = scene.pointed { chip(pointed.name, at: pointed.at, anchor: pointed.anchor) }
             // White snow at the foot of the picture would run into a white menu.
             context.addPath(MenuPicture.outline)
             context.setStrokeColor(MenuPicture.color(scene.isDark ? 0xFFFFFF : 0x14243A, scene.isDark ? 0.14 : 0.28))
@@ -412,13 +430,13 @@ final class MenuScene: NSView {
             chip(MenuScene.name(of: surface), at: CGPoint(x: box.midX, y: box.midY))
         }
 
-        /// A name on dark glass round `middle`, kept inside the picture.
-        private func chip(_ name: String, at middle: CGPoint) {
+        /// A name on dark glass, kept inside the picture, its `anchor` part at `spot`.
+        private func chip(_ name: String, at spot: CGPoint, anchor: CGFloat = 0.5) {
             let title = NSAttributedString(string: name, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white])
             let words = title.size(), width = words.width + 16
-            let x = min(max(middle.x - width / 2, 6), MenuPicture.size.width - 6 - width)
-            MenuModes.glass(NSRect(x: x, y: middle.y - 9, width: width, height: 18), radius: 8, 0.8)
-            title.draw(at: NSPoint(x: x + 8, y: middle.y - words.height / 2))
+            let x = min(max(spot.x - width * anchor, 6), MenuPicture.size.width - 6 - width)
+            MenuModes.glass(NSRect(x: x, y: spot.y - 9, width: width, height: 18), radius: 8, 0.8)
+            title.draw(at: NSPoint(x: x + 8, y: spot.y - words.height / 2))
         }
 
         private func dial(_ scene: MenuScene, _ context: CGContext) {

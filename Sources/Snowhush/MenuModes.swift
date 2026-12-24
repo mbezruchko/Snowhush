@@ -41,7 +41,7 @@ final class MenuModes: NSView {
     private var pressed: Button?
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 166, height: 28))
+        super.init(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
         setAccessibilityElement(true)
         setAccessibilityRole(.radioGroup)
         setAccessibilityLabel(tr("mode"))

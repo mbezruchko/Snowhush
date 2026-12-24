@@ -34,10 +34,10 @@ final class MenuWind: NSView {
         didSet { if pressed != oldValue { needsDisplay = true } }
     }
 
-    private static let button = NSSize(width: 26, height: 24)
+    private static let button = NSSize(width: 32, height: 26)
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 108, height: Self.button.height + 4))
+        super.init(frame: NSRect(x: 0, y: 0, width: 130, height: Self.button.height + 4))
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(tr("wind"))

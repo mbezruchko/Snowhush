@@ -4,19 +4,19 @@ import AppKit
 /// selection and the Dock, each with what falls lying on it where it settles.
 enum MenuPicture {
     /// Everything is placed and drawn at this size, from the top left.
-    static let size = CGSize(width: 296, height: 214)
+    static let size = CGSize(width: 368, height: 250)
     static let cornerRadius: CGFloat = 12
     static let outline = CGPath(roundedRect: CGRect(origin: .zero, size: size), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 
     /// The thing itself, or for the wallpaper and the ground, which reach across, where their name shows.
     static func box(of surface: Surfaces) -> CGRect {
         switch surface {
-        case .widgets: CGRect(x: 14, y: 58, width: 50, height: 50)
-        case .windows: CGRect(x: 82, y: 58, width: 102, height: 68)
-        case .selection: CGRect(x: 208, y: 122, width: 64, height: 32)
-        case .dock: CGRect(x: 80, y: 168, width: 136, height: 22)
-        case .ground: CGRect(x: 103, y: 196, width: 90, height: 16)
-        default: CGRect(x: 6, y: 138, width: 90, height: 16)
+        case .widgets: CGRect(x: 56, y: 66, width: 54, height: 54)
+        case .windows: CGRect(x: 126, y: 64, width: 110, height: 76)
+        case .selection: CGRect(x: 238, y: 146, width: 74, height: 36)
+        case .dock: CGRect(x: 111, y: 199, width: 146, height: 24)
+        case .ground: CGRect(x: 134, y: 231, width: 100, height: 18)
+        default: CGRect(x: 48, y: 160, width: 100, height: 18)
         }
     }
 
@@ -117,7 +117,7 @@ enum MenuPicture {
                 line(box.minX + 5, box.minY + 19 + 9 * CGFloat(k), 3.4, 3.4, k == 0 ? 0x2F7CF6 : dark ? 0x74747E : 0xA9B0BC)
                 line(box.minX + 10.5, box.minY + 19.6 + 9 * CGFloat(k), [9, 7, 10, 6, 8][k], 2.2, dark ? 0x5B5B65 : 0xC1C7D1)
             }
-            for (k, width) in [58.0, 50, 62, 44, 56, 30].enumerated() {
+            for (k, width) in [64.0, 56, 68, 48, 62, 34].enumerated() {
                 line(box.minX + sidebar + 7, box.minY + 21 + 7 * CGFloat(k), width, 2, k == 0 ? (dark ? 0x7A7A86 : 0xAEB5C0) : dark ? 0x45454E : 0xDDE1E7)
             }
         }
@@ -148,7 +148,7 @@ enum MenuPicture {
             ("folder.fill", [0x5EC3FA, 0x1E86E5]), ("message.fill", [0x6BE36F, 0x27B53C]), ("envelope.fill", [0x55A8FB, 0x1C62E0]),
             ("map.fill", [0x86D989, 0x36A3D6]), ("music.note", [0xFB6A7E, 0xE5304C]), ("book.fill", [0xFFB648, 0xFB8A1C]), ("gearshape.fill", [0xA9AEB8, 0x686E7A]),
         ]
-        let side: CGFloat = 14, gap: CGFloat = 4
+        let side: CGFloat = 15.5, gap: CGFloat = 4
         for (k, app) in apps.enumerated() {
             let icon = CGRect(x: box.midX + (side + gap) * (CGFloat(k) - CGFloat(apps.count) / 2) + gap / 2, y: box.midY - side / 2, width: side, height: side)
             context.saveGState()
@@ -207,7 +207,7 @@ enum MenuPicture {
 
     /// What lies along the bottom of the screen.
     private static let drift = Heap(between: -2, size.width + 2, { x in
-        201 - 2.6 * sin(x * 0.021 + 0.5) - 1.8 * sin(x * 0.052 + 2) - 0.6 * sin(x * 0.19)
+        236 - 3 * sin(x * 0.021 + 0.5) - 1.8 * sin(x * 0.052 + 2) - 0.6 * sin(x * 0.19)
     }, { _ in size.height + 2 })
 
     private static func heap(_ heap: Heap, _ modes: [Mode], _ dark: Bool, _ context: CGContext) {
