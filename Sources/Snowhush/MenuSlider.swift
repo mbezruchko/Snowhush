@@ -1,8 +1,8 @@
 import AppKit
 
-/// A slider in the menu, in steps of 5%, with the percentage under it: Intensity, Opacity. The view follows the
-/// pointer itself: the slider's own tracking runs a nested event loop, which falls out of step with the menu's and
-/// leaves the knob stuck now and then.
+/// A slider in the menu, in steps of 5%, on one line between its name and its percentage: Intensity, Opacity. The view
+/// follows the pointer itself: the slider's own tracking runs a nested event loop, which falls out of step with the
+/// menu's and leaves the knob stuck now and then.
 final class MenuSlider: NSView {
     var changed: ((Double) -> Void)?
 
@@ -12,11 +12,22 @@ final class MenuSlider: NSView {
     private var sent = 1.0
 
     private let slider = NSSlider()
+    private let title: NSTextField
     private let caption = NSTextField(labelWithString: "")
+    private var titleWidth: CGFloat { didSet { needsLayout = true } }
+    private var captionWidth: CGFloat { didSet { needsLayout = true } }
 
-    /// `captioned` false leaves out the percentage under the track, for a slider whose row above already shows it.
-    init(range: ClosedRange<Double>, captioned: Bool = true) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 200, height: 50))
+    private static let gap: CGFloat = 10
+
+    init(title: String, range: ClosedRange<Double>) {
+        self.title = NSTextField(labelWithString: title)
+        for label in [self.title, caption] { label.font = .menuFont(ofSize: 0) }
+        titleWidth = ceil(self.title.fittingSize.width)
+        // Room for the widest it says, so the track keeps its length.
+        captionWidth = ["100%", range.lowerBound == 0 ? tr("off") : ""].map {
+            ceil(NSAttributedString(string: $0, attributes: [.font: NSFont.menuFont(ofSize: 0)]).size().width + 4)
+        }.max() ?? 0
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 28))
         autoresizingMask = .width
 
         slider.minValue = range.lowerBound
@@ -24,29 +35,36 @@ final class MenuSlider: NSView {
         slider.isContinuous = true
         slider.target = self
         slider.action = #selector(slide)
-
-        caption.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        slider.setAccessibilityLabel(title)
+        self.title.setAccessibilityElement(false)
+        caption.setAccessibilityElement(false)
         caption.textColor = .secondaryLabelColor
-        caption.alignment = .center
-
-        for view in captioned ? [slider, caption] : [slider] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(view)
-        }
-        // The track starts under the section header text of a macOS 26 menu.
-        NSLayoutConstraint.activate([
-            slider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            slider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            slider.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-        ] + (captioned ? [
-            caption.centerXAnchor.constraint(equalTo: slider.centerXAnchor),
-            caption.topAnchor.constraint(equalTo: slider.bottomAnchor, constant: 2),
-            caption.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-        ] : [
-            slider.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-        ]))
-        setFrameSize(NSSize(width: frame.width, height: fittingSize.height))
+        caption.alignment = .right
+        for view in [self.title, slider, caption] { addSubview(view) }
         show()
+    }
+
+    /// Starts the tracks of sliders under one another at the same place.
+    static func align(_ sliders: [MenuSlider]) {
+        let title = sliders.map(\.titleWidth).max() ?? 0, caption = sliders.map(\.captionWidth).max() ?? 0
+        for slider in sliders {
+            slider.titleWidth = title
+            slider.captionWidth = caption
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let inset = MenuToggle.plainTitleX
+        func place(_ view: NSView, _ x: CGFloat, _ width: CGFloat) {
+            let height = view.fittingSize.height
+            view.frame = NSRect(x: x, y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
+        }
+        let start = inset + titleWidth + Self.gap, end = bounds.width - inset - captionWidth
+        // A label sets its text in by 2.
+        place(title, inset - 2, titleWidth)
+        place(slider, start, end - Self.gap - start)
+        place(caption, end + 2, captionWidth)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -61,14 +79,17 @@ final class MenuSlider: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = slider.convert(event.locationInWindow, from: nil)
+        // The name and the percentage beside the track don't move the knob.
+        guard slider.bounds.insetBy(dx: -4, dy: -6).contains(point) else { return }
         _ = slider.cell?.startTracking(at: point, in: slider)
         pressed = point
         follow(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard let last = pressed else { return }
         let point = slider.convert(event.locationInWindow, from: nil)
-        if let last = pressed { _ = slider.cell?.continueTracking(last: last, current: point, in: slider) }
+        _ = slider.cell?.continueTracking(last: last, current: point, in: slider)
         pressed = point
         follow(event)
     }

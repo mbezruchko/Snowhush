@@ -1,8 +1,8 @@
 import AppKit
 
-/// The row under the wind's field: a wide button that lets the wind wander, filled while it does, and beside it a
-/// small one, only an icon, that calms the wind. The menu stays open.
-final class MenuWindButtons: NSView {
+/// The wind in a row: how it blows, a button that lets it wander, filled while it does, and beside that a small one,
+/// only an icon, that calms it. The menu stays open.
+final class MenuWindRow: NSView {
     var toggled: (Bool) -> Void = { _ in }
     var reset: () -> Void = {}
 
@@ -12,6 +12,11 @@ final class MenuWindButtons: NSView {
     /// Off while the wind is calm already: there is nothing to reset.
     var canReset = false {
         didSet { needsDisplay = true }
+    }
+
+    /// The wind as it blows now.
+    var summary = "" {
+        didSet { if summary != oldValue { needsDisplay = true } }
     }
 
     private enum Button: CaseIterable { case random, reset }
@@ -26,19 +31,15 @@ final class MenuWindButtons: NSView {
     /// Kept here: a tooltip doesn't hold on to its owner.
     private let resetTip = tr("reset") as NSString
 
-    private static let height: CGFloat = 26
-    private static let bottom: CGFloat = 6
+    private static let height: CGFloat = 24
     private static let gap: CGFloat = 6
-    private static let resetWidth: CGFloat = 34
-    /// In line with the wind's field above.
-    private static let inset: CGFloat = 14
+    private static let resetWidth: CGFloat = 32
     private static let font = NSFont.menuFont(ofSize: 0)
+    private static let randomWidth = ceil(NSAttributedString(string: tr("random"), attributes: [.font: font]).size().width) + 43
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 200, height: Self.height + Self.bottom))
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: Self.height + 8))
         autoresizingMask = .width
-        let title = NSAttributedString(string: tr("random"), attributes: [.font: Self.font]).size().width
-        setFrameSize(NSSize(width: max(200, ceil(2 * Self.inset + Self.resetWidth + Self.gap + title + 48)), height: frame.height))
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(tr("wind"))
@@ -54,10 +55,11 @@ final class MenuWindButtons: NSView {
     override var isFlipped: Bool { true }
 
     private func frame(of button: Button) -> NSRect {
-        let right = bounds.width - Self.inset - Self.resetWidth
+        // In line with the scene's edge.
+        let right = bounds.width - 12 - Self.resetWidth
         return switch button {
-        case .random: NSRect(x: Self.inset, y: 0, width: right - Self.gap - Self.inset, height: Self.height)
-        case .reset: NSRect(x: right, y: 0, width: Self.resetWidth, height: Self.height)
+        case .random: NSRect(x: right - Self.gap - Self.randomWidth, y: 4, width: Self.randomWidth, height: Self.height)
+        case .reset: NSRect(x: right, y: 4, width: Self.resetWidth, height: Self.height)
         }
     }
 
@@ -117,6 +119,9 @@ final class MenuWindButtons: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let text = NSMutableAttributedString(string: tr("wind"), attributes: [.font: Self.font, .foregroundColor: NSColor.labelColor])
+        text.append(NSAttributedString(string: "  " + summary, attributes: [.font: Self.font, .foregroundColor: NSColor.secondaryLabelColor]))
+        text.draw(at: NSPoint(x: MenuToggle.plainTitleX, y: (bounds.height - text.size().height) / 2))
         for button in Button.allCases {
             let box = frame(of: button)
             let filled = button == .random && isRandom
@@ -162,7 +167,7 @@ final class MenuWindButtons: NSView {
             setAccessibilityLabel(tr(button == .random ? "random" : "reset"))
         }
 
-        private var row: MenuWindButtons? { accessibilityParent() as? MenuWindButtons }
+        private var row: MenuWindRow? { accessibilityParent() as? MenuWindRow }
 
         override func accessibilityValue() -> Any? { button == .random ? (row?.isRandom == true ? 1 : 0) : nil }
 
