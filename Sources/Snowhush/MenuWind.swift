@@ -1,8 +1,8 @@
 import AppKit
 
-/// The wind in a row: how it blows, a button that lets it wander, filled while it does, and beside that a small one,
-/// only an icon, that calms it. The menu stays open.
-final class MenuWindRow: NSView {
+/// Under the dial in the menu's scene: how the wind blows, between a button that lets it wander, filled while it does, and
+/// one that calms it. The menu stays open.
+final class MenuWind: NSView {
     var toggled: (Bool) -> Void = { _ in }
     var reset: () -> Void = {}
 
@@ -29,17 +29,12 @@ final class MenuWindRow: NSView {
     }
 
     /// Kept here: a tooltip doesn't hold on to its owner.
-    private let resetTip = tr("reset") as NSString
+    private let tips: [Button: NSString] = [.random: tr("random") as NSString, .reset: tr("reset") as NSString]
 
-    private static let height: CGFloat = 24
-    private static let gap: CGFloat = 6
-    private static let resetWidth: CGFloat = 32
-    private static let font = NSFont.menuFont(ofSize: 0)
-    private static let randomWidth = ceil(NSAttributedString(string: tr("random"), attributes: [.font: font]).size().width) + 43
+    private static let button = NSSize(width: 26, height: 20)
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: Self.height + 8))
-        autoresizingMask = .width
+        super.init(frame: NSRect(x: 0, y: 0, width: 106, height: Self.button.height + 4))
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(tr("wind"))
@@ -55,12 +50,8 @@ final class MenuWindRow: NSView {
     override var isFlipped: Bool { true }
 
     private func frame(of button: Button) -> NSRect {
-        // In line with the scene's edge.
-        let right = bounds.width - 12 - Self.resetWidth
-        return switch button {
-        case .random: NSRect(x: right - Self.gap - Self.randomWidth, y: 4, width: Self.randomWidth, height: Self.height)
-        case .reset: NSRect(x: right, y: 4, width: Self.resetWidth, height: Self.height)
-        }
+        let x = button == .random ? 2 : bounds.width - 2 - Self.button.width
+        return NSRect(origin: NSPoint(x: x, y: 2), size: Self.button)
     }
 
     private func button(at event: NSEvent) -> Button? {
@@ -82,9 +73,9 @@ final class MenuWindRow: NSView {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
-        // The icon alone doesn't say what it does.
+        // An icon alone doesn't say what it does.
         removeAllToolTips()
-        addToolTip(frame(of: .reset), owner: resetTip, userData: nil)
+        for (button, tip) in tips { addToolTip(frame(of: button), owner: tip, userData: nil) }
     }
 
     override func mouseMoved(with event: NSEvent) { hovered = button(at: event) }
@@ -119,37 +110,31 @@ final class MenuWindRow: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let text = NSMutableAttributedString(string: tr("wind"), attributes: [.font: Self.font, .foregroundColor: NSColor.labelColor])
-        text.append(NSAttributedString(string: "  " + summary, attributes: [.font: Self.font, .foregroundColor: NSColor.secondaryLabelColor]))
-        text.draw(at: NSPoint(x: MenuToggle.plainTitleX, y: (bounds.height - text.size().height) / 2))
+        MenuModes.glass(bounds, radius: 9)
+        let room = bounds.width - 2 * Self.button.width - 8
+        var size: CGFloat = 11
+        func set() -> NSAttributedString {
+            NSAttributedString(string: summary, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium), .foregroundColor: NSColor.white])
+        }
+        var text = set()
+        while text.size().width > room, size > 8 {
+            size -= 0.5
+            text = set()
+        }
+        text.draw(at: NSPoint(x: (bounds.width - text.size().width) / 2, y: (bounds.height - text.size().height) / 2))
         for button in Button.allCases {
-            let box = frame(of: button)
-            let filled = button == .random && isRandom
-            let lit = isEnabled(button) && hovered == button
-            let down = lit && pressed == button
-            let ink = NSColor.labelColor
-            let fill = filled ? ink.withAlphaComponent(down ? 0.65 : lit ? 0.9 : 0.8) : ink.withAlphaComponent(down ? 0.22 : lit ? 0.15 : 0.08)
-            fill.setFill()
-            NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
-            let color: NSColor = filled ? .windowBackgroundColor : .labelColor
-            // A symbol drawn in a see-through colour has its alpha applied twice, so a faint one takes a stronger colour.
-            let icon = Self.icon(button == .random ? "shuffle" : "arrow.counterclockwise", isEnabled(button) ? color : .secondaryLabelColor)
-            guard button == .random else {
-                if let icon { Self.draw(icon, centeredAt: box.midX, in: box) }
-                continue
-            }
-            let title = NSAttributedString(string: tr("random"), attributes: [.font: Self.font, .foregroundColor: color])
-            let size = title.size()
-            let room = icon.map { $0.size.width + 7 } ?? 0
-            let left = box.midX - (room + size.width) / 2
-            if let icon { Self.draw(icon, centeredAt: left + icon.size.width / 2, in: box) }
-            title.draw(at: NSPoint(x: left + room, y: box.midY - size.height / 2))
+            let box = frame(of: button), filled = button == .random && isRandom
+            let lit = isEnabled(button) && hovered == button, down = lit && pressed == button
+            NSColor.white.withAlphaComponent(filled ? (down ? 0.75 : lit ? 1 : 0.92) : down ? 0.32 : lit ? 0.2 : 0).setFill()
+            NSBezierPath(roundedRect: box, xRadius: 7, yRadius: 7).fill()
+            let color = filled ? NSColor(srgbRed: 0.05, green: 0.1, blue: 0.2, alpha: 1) : isEnabled(button) ? .white : NSColor(white: 0.62, alpha: 1)
+            if let icon = Self.icon(button == .random ? "shuffle" : "arrow.counterclockwise", color) { Self.draw(icon, centeredAt: box.midX, in: box) }
         }
     }
 
     private static func icon(_ symbol: String, _ color: NSColor) -> NSImage? {
         NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold).applying(.init(paletteColors: [color])))
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold).applying(.init(paletteColors: [color])))
     }
 
     private static func draw(_ icon: NSImage, centeredAt x: CGFloat, in box: NSRect) {
@@ -167,7 +152,7 @@ final class MenuWindRow: NSView {
             setAccessibilityLabel(tr(button == .random ? "random" : "reset"))
         }
 
-        private var row: MenuWindRow? { accessibilityParent() as? MenuWindRow }
+        private var row: MenuWind? { accessibilityParent() as? MenuWind }
 
         override func accessibilityValue() -> Any? { button == .random ? (row?.isRandom == true ? 1 : 0) : nil }
 

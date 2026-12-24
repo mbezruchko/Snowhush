@@ -1,7 +1,7 @@
 import AppKit
 
-/// The modes as a strip of icons, lit while they fall, with Mixed beside it, under a header that names what falls, or
-/// the mode under the pointer. The menu stays open, for the scene above to show what was picked.
+/// The modes in the sky of the menu's scene: a strip of icons, lit while they fall, with Mixed beside it, and under them
+/// the name of what falls, or of the mode under the pointer. The menu stays open, for the scene to show what was picked.
 final class MenuModes: NSView {
     var picked: (Mode) -> Void = { _ in }
     var toggledMixed: () -> Void = {}
@@ -34,17 +34,13 @@ final class MenuModes: NSView {
     /// What the button went down on: a click counts only where it began.
     private var pressed: Button?
 
-    private static let header: CGFloat = 24
-    private static let height: CGFloat = 36
-    private static let bottom: CGFloat = 6
-    /// In line with the scene above.
-    private static let inset: CGFloat = 12
-    private static let gap: CGFloat = 6
-    private static let mixedWidth: CGFloat = 40
+    private static let height: CGFloat = 30
+    private static let caption: CGFloat = 20
+    private static let gap: CGFloat = 5
+    private static let mixedWidth: CGFloat = 38
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: Self.header + Self.height + Self.bottom))
-        autoresizingMask = .width
+        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: Self.height + Self.caption))
         setAccessibilityElement(true)
         setAccessibilityRole(.radioGroup)
         setAccessibilityLabel(tr("mode"))
@@ -60,7 +56,7 @@ final class MenuModes: NSView {
     override var isFlipped: Bool { true }
 
     private var strip: NSRect {
-        NSRect(x: Self.inset, y: Self.header, width: bounds.width - 2 * Self.inset - Self.gap - Self.mixedWidth, height: Self.height)
+        NSRect(x: 0, y: 0, width: bounds.width - Self.gap - Self.mixedWidth, height: Self.height)
     }
 
     private func frame(of button: Button) -> NSRect {
@@ -70,7 +66,7 @@ final class MenuModes: NSView {
             let width = inside.width / CGFloat(Mode.allCases.count)
             return NSRect(x: inside.minX + width * CGFloat(mode.rawValue), y: inside.minY, width: width, height: inside.height)
         case .mixed:
-            return NSRect(x: strip.maxX + Self.gap, y: Self.header, width: Self.mixedWidth, height: Self.height)
+            return NSRect(x: strip.maxX + Self.gap, y: 0, width: Self.mixedWidth, height: Self.height)
         }
     }
 
@@ -130,31 +126,33 @@ final class MenuModes: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let small = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        let title = NSAttributedString(string: tr("mode"), attributes: [
-            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor,
-        ])
         let falling = Mode.allCases.filter(modes.contains).map { tr($0.key) }.joined(separator: " + ")
-        let value = NSAttributedString(string: hovered?.name ?? falling, attributes: [
-            .font: small, .foregroundColor: hovered.map(isOn) == false ? NSColor.secondaryLabelColor : .labelColor,
+        let name = NSAttributedString(string: hovered?.name ?? falling, attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white,
         ])
-        let y = (Self.header - title.size().height) / 2
-        title.draw(at: NSPoint(x: MenuToggle.plainTitleX, y: y))
-        value.draw(at: NSPoint(x: bounds.width - MenuToggle.plainTitleX - value.size().width, y: y))
+let words = name.size(), chip = NSRect(x: (bounds.width - words.width) / 2 - 7, y: Self.height + 4, width: words.width + 14, height: 16)
+        Self.glass(chip, radius: 7)
+        name.draw(at: NSPoint(x: chip.minX + 7, y: chip.midY - words.height / 2))
 
-        NSColor.labelColor.withAlphaComponent(0.08).setFill()
-        NSBezierPath(roundedRect: strip, xRadius: 10, yRadius: 10).fill()
+        for box in [strip, frame(of: .mixed)] { Self.glass(box, radius: 9) }
         for button in Button.all {
-            let box = frame(of: button), on = isOn(button)
-            let radius: CGFloat = button == .mixed ? 10 : 8
-            if on {
-                NSColor.controlAccentColor.setFill()
-            } else {
-                NSColor.labelColor.withAlphaComponent((button == .mixed ? 0.08 : 0) + (hovered == button ? 0.08 : 0)).setFill()
+            let box = frame(of: button), on = isOn(button), radius: CGFloat = button == .mixed ? 9 : 7
+            if on || hovered == button {
+                (on ? NSColor.controlAccentColor : .white.withAlphaComponent(0.18)).setFill()
+                NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).fill()
             }
-            NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).fill()
-            Self.draw(button, in: box, color: on ? .selectedMenuItemTextColor : .textColor)
+            Self.draw(button, in: box, color: .white)
         }
+    }
+
+    /// Dark glass, for white on any sky.
+    static func glass(_ box: NSRect, radius: CGFloat) {
+        NSColor(srgbRed: 0.04, green: 0.09, blue: 0.17, alpha: 0.6).setFill()
+        NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).fill()
+        NSColor.white.withAlphaComponent(0.18).setStroke()
+        let edge = NSBezierPath(roundedRect: box.insetBy(dx: 0.25, dy: 0.25), xRadius: radius, yRadius: radius)
+        edge.lineWidth = 0.5
+        edge.stroke()
     }
 
     private static func draw(_ button: Button, in box: NSRect, color: NSColor) {

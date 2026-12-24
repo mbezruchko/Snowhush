@@ -15,10 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     private var newYear = false
     private var statusItem: NSStatusItem!
     private let scene = MenuScene()
-    private let modeStrip = MenuModes()
     private let intensitySlider = MenuSlider(title: tr("intensity"), range: 0...1)
     private let opacitySlider = MenuSlider(title: tr("opacity"), range: Preferences.opacityRange)
-    private let windRow = MenuWindRow()
     private var meltItem: NSMenuItem!
     private var clearItem: NSMenuItem!
     private var halloweenItem: NSMenuItem!
@@ -168,12 +166,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         scene.changed = { [unowned self] wind in
             Preferences.wind = wind
             for snow in screens { snow.simulation.wind = wind.vector }
-            refreshWindRow()
+            refreshWindBar()
         }
         scene.stoppedWandering = { [unowned self] in wander(false) }
-        scene.wandered = { [unowned self] in windRow.summary = $0.summary }
-        modeStrip.picked = { [unowned self] in choose($0) }
-        modeStrip.toggledMixed = { [unowned self] in toggleMixed() }
+        scene.wandered = { [unowned self] in scene.windBar.summary = $0.summary }
+        scene.modeStrip.picked = { [unowned self] in choose($0) }
+        scene.modeStrip.toggledMixed = { [unowned self] in toggleMixed() }
         intensitySlider.changed = { [unowned self] in select(intensity: $0) }
         opacitySlider.changed = { [unowned self] opacity in
             Preferences.fallingOpacity = opacity
@@ -181,9 +179,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
             for snow in screens { snow.simulation.fallingOpacity = Float(opacity) }
         }
         MenuSlider.align([intensitySlider, opacitySlider])
-        windRow.toggled = { [unowned self] in wander($0) }
-        windRow.reset = { [unowned self] in resetWind() }
-        for view in [scene, modeStrip, intensitySlider, opacitySlider, windRow] {
+        scene.windBar.toggled = { [unowned self] in wander($0) }
+        scene.windBar.reset = { [unowned self] in resetWind() }
+        for view in [scene, intensitySlider, opacitySlider] as [NSView] {
             let row = NSMenuItem()
             row.view = view
             menu.addItem(row)
@@ -281,11 +279,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         scene.intensity = Preferences.intensity
         scene.opacity = Preferences.fallingOpacity
         scene.modes = modes
-        modeStrip.modes = modes
-        modeStrip.mixed = Preferences.mixed
+        scene.modeStrip.modes = modes
+        scene.modeStrip.mixed = Preferences.mixed
         if !Preferences.windRandom { scene.wind = Preferences.wind }
         scene.wanders = Preferences.windRandom
-        refreshWindRow()
+        refreshWindBar()
         // Rain neither heaps up nor lies about to clear away.
         let heaps = modes.filter { $0 != .rain }
         meltItem.isHidden = heaps.isEmpty
@@ -322,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
             snow.simulation.windWanders = on
             if !on { snow.simulation.wind = Preferences.wind.vector }
         }
-        refreshWindRow()
+        refreshWindBar()
     }
 
     /// Back to the default: calm, set by hand.
@@ -332,10 +330,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     }
 
     /// The wind as it blows now; Reset is there only while it is off its default.
-    private func refreshWindRow() {
-        windRow.isRandom = Preferences.windRandom
-        windRow.canReset = Preferences.windRandom || Preferences.wind.strength > 0
-        windRow.summary = scene.wind.summary
+    private func refreshWindBar() {
+        scene.windBar.isRandom = Preferences.windRandom
+        scene.windBar.canReset = Preferences.windRandom || Preferences.wind.strength > 0
+        scene.windBar.summary = scene.wind.summary
     }
 
     /// Brings every row of the open menu up to date after one of them changed something.

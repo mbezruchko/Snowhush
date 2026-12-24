@@ -28,7 +28,7 @@ vtool -set-build-version macos "$minimum" "$(xcrun --sdk macosx --show-sdk-versi
 strip -x "$app/Contents/MacOS/Snowhush"
 ditto "$products/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 cp Resources/Info.plist "$app/Contents/"
-cp Resources/AppIcon.icns core/assets/snow.png "$app/Contents/Resources/"
+cp Resources/AppIcon.icns core/assets/snow.png core/assets/scene-*.{jpg,png} "$app/Contents/Resources/"
 
 # The depth network that finds the tops of things in the wallpaper for snow to lie on: Apple's Core ML conversion of
 # Depth Anything V2 Small, palettized to 6 bits (Apache-2.0). Fetched once at a fixed revision, checked, compiled.
