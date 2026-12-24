@@ -1,10 +1,12 @@
 import AppKit
 
-/// Under the dial in the menu's scene: how the wind blows, between a button that lets it wander, filled while it does, and
+/// Over the dial in the menu's scene: how the wind blows, between a button that lets it wander, filled while it does, and
 /// one that calms it. The menu stays open.
 final class MenuWind: NSView {
     var toggled: (Bool) -> Void = { _ in }
     var reset: () -> Void = {}
+    /// The pointer has come to a button, or left them: its name, and where its middle is.
+    var pointed: ((name: String, x: CGFloat)?) -> Void = { _ in }
 
     var isRandom = false {
         didSet { needsDisplay = true }
@@ -22,19 +24,20 @@ final class MenuWind: NSView {
     private enum Button: CaseIterable { case random, reset }
 
     private var hovered: Button? {
-        didSet { if hovered != oldValue { needsDisplay = true } }
+        didSet {
+            guard hovered != oldValue else { return }
+            needsDisplay = true
+            pointed(hovered.map { (tr($0 == .random ? "random" : "reset"), frame.minX + self.frame(of: $0).midX) })
+        }
     }
     private var pressed: Button? {
         didSet { if pressed != oldValue { needsDisplay = true } }
     }
 
-    /// Kept here: a tooltip doesn't hold on to its owner.
-    private let tips: [Button: NSString] = [.random: tr("random") as NSString, .reset: tr("reset") as NSString]
-
-    private static let button = NSSize(width: 26, height: 20)
+    private static let button = NSSize(width: 26, height: 24)
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 106, height: Self.button.height + 4))
+        super.init(frame: NSRect(x: 0, y: 0, width: 108, height: Self.button.height + 4))
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(tr("wind"))
@@ -73,9 +76,6 @@ final class MenuWind: NSView {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
-        // An icon alone doesn't say what it does.
-        removeAllToolTips()
-        for (button, tip) in tips { addToolTip(frame(of: button), owner: tip, userData: nil) }
     }
 
     override func mouseMoved(with event: NSEvent) { hovered = button(at: event) }

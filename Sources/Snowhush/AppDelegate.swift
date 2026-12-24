@@ -73,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self)
         statusItem = makeStatusItem()
         updateStatusIcon()
+        // Ready before the menu first opens.
+        pictureDesktop(staying: false)
         refreshHalloween()
         halloweenTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.refreshHalloween() }
         observeSystem()
@@ -486,6 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
         scene.showing = true
+        pictureDesktop(staying: true)
         guard let item = fightItem, shimmerTimer == nil else { return }
         let start = CACurrentMediaTime()
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { _ in
@@ -495,9 +498,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         shimmerTimer = timer
     }
 
+    /// Has the menu's scene show the wallpaper of the screen the menu opens on.
+    private func pictureDesktop(staying: Bool) {
+        guard let screen = statusItem.button?.window?.screen ?? NSScreen.main,
+              let snow = screens.first(where: { $0.displayID == screen.displayID }) ?? screens.first else { return }
+        scene.wallpaper.update(for: screen, columnWidth: snow.simulation.columnWidth, staying: staying)
+    }
+
     func menuDidClose(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
         scene.showing = false
+        scene.wallpaper.stop()
         shimmerTimer?.invalidate()
         shimmerTimer = nil
     }

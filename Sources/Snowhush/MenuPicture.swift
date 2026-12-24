@@ -1,53 +1,39 @@
 import AppKit
 
-/// The desktop the menu's scene shows, as if photographed small: the wallpaper by day or by night, a widget, a window, a
+/// The desktop the menu's scene shows, as if photographed small: its wallpaper, a widget, a window, a
 /// selection and the Dock, each with what falls lying on it where it settles.
 enum MenuPicture {
     /// Everything is placed and drawn at this size, from the top left.
-    static let size = CGSize(width: 296, height: 254)
+    static let size = CGSize(width: 296, height: 214)
     static let cornerRadius: CGFloat = 12
     static let outline = CGPath(roundedRect: CGRect(origin: .zero, size: size), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 
-    /// The thing itself, or for the wallpaper and the ground, which reach across, their name.
+    /// The thing itself, or for the wallpaper and the ground, which reach across, where their name shows.
     static func box(of surface: Surfaces) -> CGRect {
         switch surface {
-        case .widgets: CGRect(x: 12, y: 68, width: 68, height: 44)
-        case .windows: CGRect(x: 190, y: 76, width: 94, height: 74)
-        case .selection: CGRect(x: 100, y: 171, width: 80, height: 24)
-        case .dock: CGRect(x: 74, y: 206, width: 148, height: 24)
-        case .ground: CGRect(x: 4, y: 235, width: 90, height: 17)
-        default: CGRect(x: 4, y: 174, width: 90, height: 18)
+        case .widgets: CGRect(x: 14, y: 58, width: 50, height: 50)
+        case .windows: CGRect(x: 82, y: 58, width: 102, height: 68)
+        case .selection: CGRect(x: 208, y: 122, width: 64, height: 32)
+        case .dock: CGRect(x: 80, y: 168, width: 136, height: 22)
+        case .ground: CGRect(x: 103, y: 196, width: 90, height: 16)
+        default: CGRect(x: 6, y: 138, width: 90, height: 16)
         }
     }
 
-    /// Where a thing's name goes.
-    static func nameBox(of surface: Surfaces) -> CGRect {
-        let box = box(of: surface)
-        return switch surface {
-        case .widgets: CGRect(x: box.minX, y: box.minY + 23, width: box.width, height: 16)
-        case .windows: CGRect(x: box.minX + sidebar, y: box.minY + 16, width: box.width - sidebar, height: 40)
-        case .dock: CGRect(x: box.minX + 3, y: box.minY + 2, width: 50, height: box.height - 2)
-        default: box
-        }
-    }
-
-    /// Whether a thing's name is dark: on a light window and the Dock's light glass.
-    static func isPale(_ surface: Surfaces, dark: Bool) -> Bool {
-        !dark && (surface == .windows || surface == .dock)
-    }
-
-    private static let sidebar: CGFloat = 24
+    private static let sidebar: CGFloat = 26
 
     // MARK: - Things
 
     /// Draws into a flipped context, already clipped to the picture.
-    static func draw(in context: CGContext, on: Surfaces, choices: [Surfaces], modes: [Mode], dark: Bool) {
+    static func draw(in context: CGContext, on: Surfaces, choices: [Surfaces], modes: [Mode], look: MenuWallpaper.Look?, dark: Bool) {
         let frame = CGRect(origin: .zero, size: size)
         let heaps = Mode.allCases.filter { modes.contains($0) && $0 != .rain }
         context.setFillColor(color(dark ? 0x14233F : 0x5F86B2))
         context.fill(frame)
-        if let land = picture("scene-\(dark ? "night" : "day")", "jpg") { draw(land, in: frame, context) }
-        if on.contains(.wallpaper), let snow = picture("scene-\(dark ? "night" : "day")-snow", "png") {
+        // Without a picture of the desktop's own, a landscape stands in for it.
+        let time = dark ? "night" : "day"
+        if let land = look?.picture ?? picture("scene-\(time)", "jpg") { draw(land, in: frame, context) }
+        if on.contains(.wallpaper), let snow = look == nil ? picture("scene-\(time)-snow", "png") : look?.snow {
             frost(snow, in: frame, heaps, context)
         }
         for surface in [Surfaces.widgets, .windows, .selection, .dock] {
@@ -70,7 +56,7 @@ enum MenuPicture {
             if heaps.isEmpty {
                 wet(top, radius: radius, context)
             } else {
-                heap(ledge(on: top, radius: radius, height: surface == .windows ? 8 : 6.5, seed: surface.rawValue), heaps, dark, context)
+                heap(ledge(on: top, radius: radius, height: surface == .windows ? 7.5 : 6, seed: surface.rawValue), heaps, dark, context)
             }
         }
         if choices.contains(.ground), on.contains(.ground) { heap(drift, heaps, dark, context) }
@@ -104,7 +90,9 @@ enum MenuPicture {
         raised(CGPath(roundedRect: box, cornerWidth: 12, cornerHeight: 12, transform: nil), context) {
             fade(dark ? [0x1C2B4C, 0x31456E] : [0x1D5794, 0x3069A4], in: box, context)
         }
-        symbol("cloud.sun.fill", at: CGPoint(x: box.midX, y: box.minY + 15), size: 12, colors: [.white, NSColor(srgbRed: 1, green: 0.8, blue: 0.25, alpha: 1)])
+        symbol("cloud.sun.fill", at: CGPoint(x: box.midX, y: box.minY + 19), size: 15, colors: [.white, NSColor(srgbRed: 1, green: 0.8, blue: 0.25, alpha: 1)])
+        let degrees = NSAttributedString(string: "8°", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white])
+        degrees.draw(at: NSPoint(x: box.midX - degrees.size().width / 2 + 1.5, y: box.minY + 29))
     }
 
     private static func window(_ box: CGRect, _ dark: Bool, _ context: CGContext) {
@@ -125,12 +113,12 @@ enum MenuPicture {
                 context.setFillColor(color(tint))
                 context.fillPath()
             }
-            for k in 0..<5 {
+            for k in 0..<4 {
                 line(box.minX + 5, box.minY + 19 + 9 * CGFloat(k), 3.4, 3.4, k == 0 ? 0x2F7CF6 : dark ? 0x74747E : 0xA9B0BC)
                 line(box.minX + 10.5, box.minY + 19.6 + 9 * CGFloat(k), [9, 7, 10, 6, 8][k], 2.2, dark ? 0x5B5B65 : 0xC1C7D1)
             }
-            for (k, width) in [54.0, 48, 32].enumerated() {
-                line(box.minX + sidebar + 7, box.maxY - 18 + 5 * CGFloat(k), width, 1.8, dark ? 0x45454E : 0xDDE1E7)
+            for (k, width) in [58.0, 50, 62, 44, 56, 30].enumerated() {
+                line(box.minX + sidebar + 7, box.minY + 21 + 7 * CGFloat(k), width, 2, k == 0 ? (dark ? 0x7A7A86 : 0xAEB5C0) : dark ? 0x45454E : 0xDDE1E7)
             }
         }
         context.addPath(CGPath(roundedRect: box.insetBy(dx: 0.25, dy: 0.25), cornerWidth: 8, cornerHeight: 8, transform: nil))
@@ -158,11 +146,11 @@ enum MenuPicture {
         context.strokePath()
         let apps: [(symbol: String, tints: [UInt32])] = [
             ("folder.fill", [0x5EC3FA, 0x1E86E5]), ("message.fill", [0x6BE36F, 0x27B53C]), ("envelope.fill", [0x55A8FB, 0x1C62E0]),
-            ("music.note", [0xFB6A7E, 0xE5304C]), ("gearshape.fill", [0xA9AEB8, 0x686E7A]),
+            ("map.fill", [0x86D989, 0x36A3D6]), ("music.note", [0xFB6A7E, 0xE5304C]), ("book.fill", [0xFFB648, 0xFB8A1C]), ("gearshape.fill", [0xA9AEB8, 0x686E7A]),
         ]
-        let side: CGFloat = 15, gap: CGFloat = 3
+        let side: CGFloat = 14, gap: CGFloat = 4
         for (k, app) in apps.enumerated() {
-            let icon = CGRect(x: box.maxX - 5 - (side + gap) * CGFloat(apps.count - k) + gap, y: box.midY - side / 2 + 0.5, width: side, height: side)
+            let icon = CGRect(x: box.midX + (side + gap) * (CGFloat(k) - CGFloat(apps.count) / 2) + gap / 2, y: box.midY - side / 2, width: side, height: side)
             context.saveGState()
             context.addPath(CGPath(roundedRect: icon, cornerWidth: 3.8, cornerHeight: 3.8, transform: nil))
             context.clip()
@@ -219,7 +207,7 @@ enum MenuPicture {
 
     /// What lies along the bottom of the screen.
     private static let drift = Heap(between: -2, size.width + 2, { x in
-        237 - 3.4 * sin(x * 0.021 + 0.5) - 1.8 * sin(x * 0.052 + 2) - 0.6 * sin(x * 0.19)
+        201 - 2.6 * sin(x * 0.021 + 0.5) - 1.8 * sin(x * 0.052 + 2) - 0.6 * sin(x * 0.19)
     }, { _ in size.height + 2 })
 
     private static func heap(_ heap: Heap, _ modes: [Mode], _ dark: Bool, _ context: CGContext) {

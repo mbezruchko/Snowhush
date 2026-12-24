@@ -1,9 +1,10 @@
 import AppKit
 
-/// The desktop in small at the top of the menu, with what falls falling over it as it is set. What falls is picked in its
-/// sky; a click on a thing in it switches whether snow settles there, shown by the snow lying on it, and a drag out from
-/// the middle of the dial sets the wind: the farther out, the stronger. Back in the middle, or double-clicked, it is calm.
-/// The menu stays open, so several can be switched in one go.
+/// The desktop in small at the top of the menu, under its own wallpaper, with what falls falling over it as it is set. What
+/// falls is picked over it; a click on a thing in it switches whether snow settles there, shown by the snow lying on it, and
+/// a drag out from the middle of the dial sets the wind: the farther out, the stronger. Back in the middle, or
+/// double-clicked, it is calm. Everything is named only under the pointer. The menu stays open, so several can be switched
+/// in one go.
 final class MenuScene: NSView {
     var toggled: (Surfaces) -> Void = { _ in }
     var changed: ((Wind) -> Void)?
@@ -15,6 +16,9 @@ final class MenuScene: NSView {
     /// What falls and how the wind blows, picked in the scene itself.
     let modeStrip = MenuModes()
     let windBar = MenuWind()
+
+    /// What the desktop is pictured with.
+    let wallpaper = MenuWallpaper()
 
     /// What can be switched: the ground can't while nothing heaps up on it.
     var choices: [Surfaces] = [] {
@@ -65,6 +69,10 @@ final class MenuScene: NSView {
     private var hovered: Surfaces? {
         didSet { if hovered != oldValue { words.needsDisplay = true } }
     }
+    /// The button of the modes or the wind under the pointer: its name, and where its middle is across the view.
+    private var pointed: (name: String, x: CGFloat)? {
+        didSet { words.needsDisplay = true }
+    }
     private var dragging = false {
         didSet { words.needsDisplay = true }
     }
@@ -84,9 +92,9 @@ final class MenuScene: NSView {
     private static let inset: CGFloat = 12
     private static let top: CGFloat = 7
     private static let bottom: CGFloat = 6
-    fileprivate static let middle = CGPoint(x: 135, y: 98)
+    fileprivate static let middle = CGPoint(x: 234, y: 78)
     /// How far out the wind is at its strongest.
-    fileprivate static let reach: CGFloat = 33
+    fileprivate static let reach: CGFloat = 28
 
     init() {
         let picture = MenuPicture.size
@@ -100,8 +108,10 @@ final class MenuScene: NSView {
             view.autoresizingMask = [.width, .height]
             addSubview(view)
         }
-        addSubview(modeStrip)
-        addSubview(windBar)
+        for view in [modeStrip, windBar] { addSubview(view) }
+        modeStrip.pointed = { [unowned self] in pointed = $0 }
+        windBar.pointed = { [unowned self] in pointed = $0 }
+        wallpaper.changed = { [unowned self] in desktop.needsDisplay = true }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Snowhush")
@@ -115,9 +125,9 @@ final class MenuScene: NSView {
 
     override func layout() {
         super.layout()
-        let left = placement.tx, middle = Self.middle
+        let left = placement.tx
         modeStrip.setFrameOrigin(NSPoint(x: left + 8, y: Self.top + 8))
-        windBar.setFrameOrigin(NSPoint(x: left + middle.x - windBar.frame.width / 2, y: Self.top + middle.y + Self.reach + 7))
+        windBar.setFrameOrigin(NSPoint(x: left + MenuPicture.size.width - 8 - windBar.frame.width, y: Self.top + 8))
     }
 
     // MARK: - Pointer
@@ -200,9 +210,9 @@ final class MenuScene: NSView {
             thing
         } else if Self.isDial(point) {
             nil
-        } else if point.y > 232, choices.contains(.ground) {
+        } else if point.y > 194, choices.contains(.ground) {
             .ground
-        } else if point.y > 118 {
+        } else if point.y > 110 {
             .wallpaper
         } else {
             nil
@@ -363,7 +373,7 @@ final class MenuScene: NSView {
             context.concatenate(scene.placement)
             context.addPath(MenuPicture.outline)
             context.clip()
-            MenuPicture.draw(in: context, on: scene.on, choices: scene.choices, modes: scene.modes, dark: scene.isDark)
+            MenuPicture.draw(in: context, on: scene.on, choices: scene.choices, modes: scene.modes, look: scene.wallpaper.look, dark: scene.isDark)
         }
     }
 
@@ -378,8 +388,10 @@ final class MenuScene: NSView {
             context.saveGState()
             defer { context.restoreGState() }
             context.concatenate(scene.placement)
-            for surface in scene.choices { name(surface, scene, context) }
             dial(scene, context)
+            if let hovered = scene.hovered { name(hovered, context) }
+            // Under the button it names.
+            if let pointed = scene.pointed { chip(pointed.name, at: CGPoint(x: pointed.x - scene.placement.tx, y: 49)) }
             // White snow at the foot of the picture would run into a white menu.
             context.addPath(MenuPicture.outline)
             context.setStrokeColor(MenuPicture.color(scene.isDark ? 0xFFFFFF : 0x14243A, scene.isDark ? 0.14 : 0.28))
@@ -387,71 +399,49 @@ final class MenuScene: NSView {
             context.strokePath()
         }
 
-        private func name(_ surface: Surfaces, _ scene: MenuScene, _ context: CGContext) {
-            let box = MenuPicture.nameBox(of: surface), on = scene.on.contains(surface)
-            let pale = MenuPicture.isPale(surface, dark: scene.isDark)
-            let shade = NSShadow()
-            shade.shadowBlurRadius = pale ? 0 : 2
-            shade.shadowColor = pale ? nil : NSColor.black.withAlphaComponent(0.6)
-            // Longer in some languages than there is room for: set smaller to fit.
-            var size: CGFloat = 11
-            func set() -> NSAttributedString {
-                NSAttributedString(string: MenuScene.name(of: surface), attributes: [
-                    .font: NSFont.systemFont(ofSize: size, weight: on ? .semibold : .regular), .shadow: shade,
-                    .foregroundColor: NSColor(cgColor: MenuPicture.color(pale ? 0x14243A : 0xFFFFFF)) ?? .white,
-                ])
+        /// The thing under the pointer, ringed and named.
+        private func name(_ surface: Surfaces, _ context: CGContext) {
+            let box = MenuPicture.box(of: surface)
+            if surface != .ground, surface != .wallpaper {
+                let radius: CGFloat = surface == .selection ? 2 : surface == .widgets ? 13 : 9
+                context.addPath(CGPath(roundedRect: box.insetBy(dx: -1.5, dy: -1.5), cornerWidth: radius, cornerHeight: radius, transform: nil))
+                context.setStrokeColor(MenuPicture.color(0xFFFFFF, 0.95))
+                context.setLineWidth(1.5)
+                context.strokePath()
             }
-            var title = set()
-            while title.size().width > box.width - (surface == .ground || surface == .wallpaper ? 14 : 6), size > 8 {
-                size -= 0.5
-                title = set()
-            }
-            let words = title.size()
-            // The wallpaper and the ground have no shape of their own to press: their names stand on glass.
-            let named = surface == .ground || surface == .wallpaper
-            let chip = box.insetBy(dx: (box.width - words.width) / 2 - 7, dy: 0)
-            if named { MenuModes.glass(chip, radius: 7) }
-            title.draw(at: NSPoint(x: box.midX - words.width / 2, y: box.midY - words.height / 2))
-            guard scene.hovered == surface else { return }
-            let ring = named ? chip : MenuPicture.box(of: surface).insetBy(dx: -1.5, dy: -1.5)
-            let radius: CGFloat = named ? 7 : surface == .selection ? 2 : surface == .widgets ? 13 : 9
-            context.addPath(CGPath(roundedRect: ring, cornerWidth: radius, cornerHeight: radius, transform: nil))
-            context.setStrokeColor(MenuPicture.color(0xFFFFFF, 0.95))
-            context.setLineWidth(1.5)
-            context.strokePath()
+            chip(MenuScene.name(of: surface), at: CGPoint(x: box.midX, y: box.midY))
+        }
+
+        /// A name on dark glass round `middle`, kept inside the picture.
+        private func chip(_ name: String, at middle: CGPoint) {
+            let title = NSAttributedString(string: name, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white])
+            let words = title.size(), width = words.width + 16
+            let x = min(max(middle.x - width / 2, 6), MenuPicture.size.width - 6 - width)
+            MenuModes.glass(NSRect(x: x, y: middle.y - 9, width: width, height: 18), radius: 8, 0.8)
+            title.draw(at: NSPoint(x: x + 8, y: middle.y - words.height / 2))
         }
 
         private func dial(_ scene: MenuScene, _ context: CGContext) {
             let middle = MenuScene.middle, reach = MenuScene.reach
             let circle = CGRect(x: middle.x - reach, y: middle.y - reach, width: 2 * reach, height: 2 * reach)
-            context.setFillColor(MenuPicture.color(0x0C1A30, scene.dragging ? 0.42 : 0.32))
+            context.setFillColor(MenuPicture.color(0x0C1A30, scene.dragging ? 0.5 : 0.34))
             context.fillEllipse(in: circle)
             context.setStrokeColor(MenuPicture.color(0xFFFFFF, scene.dragging ? 0.9 : 0.45))
             context.setLineWidth(0.75)
             context.strokeEllipse(in: circle.insetBy(dx: 0.4, dy: 0.4))
-            // The eight points of the compass, which the arrow catches on.
-            for k in 0..<8 {
-                let angle = CGFloat(k) * .pi / 4, long: CGFloat = k % 2 == 0 ? 4 : 2.5
-                context.move(to: CGPoint(x: middle.x + cos(angle) * (reach - 2.5), y: middle.y + sin(angle) * (reach - 2.5)))
-                context.addLine(to: CGPoint(x: middle.x + cos(angle) * (reach - 2.5 - long), y: middle.y + sin(angle) * (reach - 2.5 - long)))
-            }
-            context.setStrokeColor(MenuPicture.color(0xFFFFFF, 0.55))
-            context.setLineWidth(1)
-            context.strokePath()
-
             let vector = scene.wind.vector
             let tip = CGPoint(x: middle.x + CGFloat(vector.x) * reach, y: middle.y - CGFloat(vector.y) * reach)
             context.setFillColor(MenuPicture.color(0xFFFFFF, scene.dragging ? 0.34 : 0.2))
-            context.fillEllipse(in: CGRect(x: tip.x - 10, y: tip.y - 10, width: 20, height: 20))
+            context.fillEllipse(in: CGRect(x: tip.x - 8, y: tip.y - 8, width: 16, height: 16))
             context.setFillColor(MenuPicture.color(0xFFFFFF))
             context.setStrokeColor(MenuPicture.color(0xFFFFFF))
             let length = hypot(tip.x - middle.x, tip.y - middle.y)
             guard length > 0.5 else {
-                context.fillEllipse(in: CGRect(x: middle.x - 3, y: middle.y - 3, width: 6, height: 6))
+                context.fillEllipse(in: CGRect(x: middle.x - 2.5, y: middle.y - 2.5, width: 5, height: 5))
                 return
             }
             let along = CGPoint(x: (tip.x - middle.x) / length, y: (tip.y - middle.y) / length)
-            let head = min(8, length * 0.7), wing = head * 0.55
+            let head = min(7.5, length * 0.7), wing = head * 0.55
             let base = CGPoint(x: tip.x - along.x * head, y: tip.y - along.y * head)
             context.setLineCap(.round)
             context.setLineWidth(2.2)
