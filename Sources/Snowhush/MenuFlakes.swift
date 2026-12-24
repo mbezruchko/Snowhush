@@ -19,7 +19,7 @@ final class MenuFlakes: NSView {
         let phase: CGFloat
     }
 
-    private static let most = 170
+    private static let most = 130
     private var flakes = (0..<most).map { k in
         // Squared, so that most are far.
         Flake(x: MenuPicture.chance(k, 11), y: MenuPicture.chance(k, 12), near: pow(MenuPicture.chance(k, 13), 2), phase: 7 * MenuPicture.chance(k, 14))
@@ -77,7 +77,7 @@ final class MenuFlakes: NSView {
             switch kind(k) {
             case .snow:
                 guard let soft = Self.soft else { continue }
-                let r = 1.1 + 2.1 * near
+                let r = 1 + 1.7 * near
                 context.setAlpha(opacity * (0.95 - 0.25 * near))
                 context.draw(soft, in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
             case .rain:

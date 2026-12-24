@@ -11,12 +11,12 @@ enum MenuPicture {
     /// The thing itself, or for the wallpaper and the ground, which reach across, where their name shows.
     static func box(of surface: Surfaces) -> CGRect {
         switch surface {
-        case .widgets: CGRect(x: 56, y: 66, width: 54, height: 54)
-        case .windows: CGRect(x: 126, y: 64, width: 110, height: 76)
-        case .selection: CGRect(x: 238, y: 146, width: 74, height: 36)
-        case .dock: CGRect(x: 111, y: 199, width: 146, height: 24)
+        case .widgets: CGRect(x: 56, y: 70, width: 48, height: 48)
+        case .windows: CGRect(x: 131, y: 66, width: 106, height: 72)
+        case .selection: CGRect(x: 56, y: 150, width: 62, height: 30)
+        case .dock: CGRect(x: 119, y: 202, width: 130, height: 21)
         case .ground: CGRect(x: 134, y: 231, width: 100, height: 18)
-        default: CGRect(x: 48, y: 160, width: 100, height: 18)
+        default: CGRect(x: 134, y: 161, width: 100, height: 18)
         }
     }
 
@@ -90,9 +90,9 @@ enum MenuPicture {
         raised(CGPath(roundedRect: box, cornerWidth: 12, cornerHeight: 12, transform: nil), context) {
             fade(dark ? [0x1C2B4C, 0x31456E] : [0x1D5794, 0x3069A4], in: box, context)
         }
-        symbol("cloud.sun.fill", at: CGPoint(x: box.midX, y: box.minY + 19), size: 15, colors: [.white, NSColor(srgbRed: 1, green: 0.8, blue: 0.25, alpha: 1)])
+        symbol("cloud.sun.fill", at: CGPoint(x: box.midX, y: box.minY + 18), size: 14, colors: [.white, NSColor(srgbRed: 1, green: 0.8, blue: 0.25, alpha: 1)])
         let degrees = NSAttributedString(string: "8°", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white])
-        degrees.draw(at: NSPoint(x: box.midX - degrees.size().width / 2 + 1.5, y: box.minY + 29))
+        degrees.draw(at: NSPoint(x: box.midX - degrees.size().width / 2 + 1.5, y: box.minY + 27))
     }
 
     private static func window(_ box: CGRect, _ dark: Bool, _ context: CGContext) {
@@ -117,7 +117,7 @@ enum MenuPicture {
                 line(box.minX + 5, box.minY + 19 + 9 * CGFloat(k), 3.4, 3.4, k == 0 ? 0x2F7CF6 : dark ? 0x74747E : 0xA9B0BC)
                 line(box.minX + 10.5, box.minY + 19.6 + 9 * CGFloat(k), [9, 7, 10, 6, 8][k], 2.2, dark ? 0x5B5B65 : 0xC1C7D1)
             }
-            for (k, width) in [64.0, 56, 68, 48, 62, 34].enumerated() {
+            for (k, width) in [60.0, 52, 64, 46, 58, 32].enumerated() {
                 line(box.minX + sidebar + 7, box.minY + 21 + 7 * CGFloat(k), width, 2, k == 0 ? (dark ? 0x7A7A86 : 0xAEB5C0) : dark ? 0x45454E : 0xDDE1E7)
             }
         }
@@ -128,7 +128,7 @@ enum MenuPicture {
     }
 
     private static func selection(_ box: CGRect, _ context: CGContext) {
-        context.setFillColor(color(0x1C3350, 0.62))
+        context.setFillColor(color(0xA9C4E4, 0.2))
         context.fill(box)
         context.setStrokeColor(color(0xFFFFFF, 0.85))
         context.setLineWidth(0.75)
@@ -148,7 +148,7 @@ enum MenuPicture {
             ("folder.fill", [0x5EC3FA, 0x1E86E5]), ("message.fill", [0x6BE36F, 0x27B53C]), ("envelope.fill", [0x55A8FB, 0x1C62E0]),
             ("map.fill", [0x86D989, 0x36A3D6]), ("music.note", [0xFB6A7E, 0xE5304C]), ("book.fill", [0xFFB648, 0xFB8A1C]), ("gearshape.fill", [0xA9AEB8, 0x686E7A]),
         ]
-        let side: CGFloat = 15.5, gap: CGFloat = 4
+        let side: CGFloat = 13.5, gap: CGFloat = 4
         for (k, app) in apps.enumerated() {
             let icon = CGRect(x: box.midX + (side + gap) * (CGFloat(k) - CGFloat(apps.count) / 2) + gap / 2, y: box.midY - side / 2, width: side, height: side)
             context.saveGState()
@@ -156,7 +156,7 @@ enum MenuPicture {
             context.clip()
             fade(app.tints, in: icon, context)
             context.restoreGState()
-            symbol(app.symbol, at: CGPoint(x: icon.midX, y: icon.midY), size: 7.5, colors: [.white])
+            symbol(app.symbol, at: CGPoint(x: icon.midX, y: icon.midY), size: 7, colors: [.white])
         }
     }
 

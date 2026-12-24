@@ -41,7 +41,7 @@ final class MenuModes: NSView {
     private var pressed: Button?
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        super.init(frame: NSRect(x: 0, y: 0, width: 190, height: 30))
         setAccessibilityElement(true)
         setAccessibilityRole(.radioGroup)
         setAccessibilityLabel(tr("mode"))
@@ -132,7 +132,7 @@ final class MenuModes: NSView {
     static func glass(_ box: NSRect, radius: CGFloat, _ depth: CGFloat = 0.6) {
         NSColor(srgbRed: 0.04, green: 0.09, blue: 0.17, alpha: depth).setFill()
         NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).fill()
-        NSColor.white.withAlphaComponent(0.18).setStroke()
+        NSColor.white.withAlphaComponent(min(0.18, depth * 0.3)).setStroke()
         let edge = NSBezierPath(roundedRect: box.insetBy(dx: 0.25, dy: 0.25), xRadius: radius, yRadius: radius)
         edge.lineWidth = 0.5
         edge.stroke()

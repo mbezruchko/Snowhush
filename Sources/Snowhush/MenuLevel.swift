@@ -1,7 +1,7 @@
 import AppKit
 
-/// An upright slider at a side of the menu's scene, in steps of 5%: a glass column that fills from its foot, with an icon
-/// there for what it sets. Its name and percentage show while the pointer is on it. The view follows the pointer itself: a
+/// An upright slider at a side of the menu's scene, in steps of 5%: a thin line filled from its foot, over an icon for what it
+/// sets. Under the pointer it widens into a column, and its name and percentage show. The view follows the pointer itself: a
 /// slider's own tracking runs a nested event loop, which falls out of step with the menu's.
 final class MenuLevel: NSView {
     var changed: ((Double) -> Void)?
@@ -22,13 +22,17 @@ final class MenuLevel: NSView {
         didSet { if dragging != oldValue { tell() } }
     }
 
-    private static let radius: CGFloat = 9
+    /// Widens it under the pointer.
+    private let ease = MenuEase()
+    /// The line's length; the icon is under it.
+    static let length: CGFloat = 124
 
     init(name: String, symbol: String, least: Double) {
         self.name = name
         self.symbol = symbol
         self.least = least
-        super.init(frame: NSRect(x: 0, y: 0, width: 24, height: 148))
+        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: Self.length + 24))
+        ease.moved = { [unowned self] in needsDisplay = true }
         setAccessibilityElement(true)
         setAccessibilityRole(.slider)
         setAccessibilityLabel(name)
@@ -71,7 +75,7 @@ final class MenuLevel: NSView {
 
     /// Fills it up to the pointer, to the nearest step.
     private func follow(_ event: NSEvent) {
-        set(Double(1 - convert(event.locationInWindow, from: nil).y / bounds.height))
+        set(Double(1 - convert(event.locationInWindow, from: nil).y / Self.length))
     }
 
     private func set(_ next: Double) {
@@ -84,7 +88,8 @@ final class MenuLevel: NSView {
 
     private func tell() {
         needsDisplay = true
-        pointed(hovered || dragging ? ("\(name)  \(percent)", bounds.height * (1 - value)) : nil)
+        ease.out = hovered || dragging
+        pointed(hovered || dragging ? ("\(name)  \(percent)", Self.length * (1 - value)) : nil)
     }
 
     private var percent: String { value == 0 ? tr("off") : "\(Int((value * 100).rounded()))%" }
@@ -108,23 +113,24 @@ final class MenuLevel: NSView {
     // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        MenuModes.glass(bounds, radius: Self.radius)
-        let fill = NSRect(x: 0, y: bounds.height * (1 - value), width: bounds.width, height: bounds.height * value)
+        let wide = 5 + 13 * ease.value, radius = min(wide / 2, 7)
+        let line = NSRect(x: bounds.midX - wide / 2, y: 0, width: wide, height: Self.length)
+        MenuModes.glass(line, radius: radius)
         NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(roundedRect: bounds, xRadius: Self.radius, yRadius: Self.radius).addClip()
-        NSColor.white.withAlphaComponent(dragging ? 1 : hovered ? 0.88 : 0.74).setFill()
-        fill.fill()
+        NSBezierPath(roundedRect: line, xRadius: radius, yRadius: radius).addClip()
+        NSColor.white.withAlphaComponent(0.88).setFill()
+        NSRect(x: line.minX, y: line.height * (1 - value), width: wide, height: line.height * value).fill()
         NSGraphicsContext.restoreGraphicsState()
-        // Dark on the filling, white on the glass over it, and both where it ends across the icon.
-        let empty = NSRect(x: 0, y: 0, width: bounds.width, height: fill.minY)
-        for (part, color) in [(fill, NSColor(srgbRed: 0.09, green: 0.15, blue: 0.25, alpha: 1)), (empty, .white)] where part.height > 0 {
-            guard let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold).applying(.init(paletteColors: [color]))) else { return }
-            NSGraphicsContext.saveGraphicsState()
-            part.clip()
-            icon.draw(in: NSRect(x: bounds.midX - icon.size.width / 2, y: bounds.height - 15 - icon.size.height / 2, width: icon.size.width, height: icon.size.height),
-                      from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            NSGraphicsContext.restoreGraphicsState()
-        }
+
+        guard let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11.5, weight: .semibold).applying(.init(paletteColors: [.white]))) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        let shade = NSShadow()
+        shade.shadowBlurRadius = 3
+        shade.shadowColor = .black.withAlphaComponent(0.7)
+        shade.set()
+        icon.draw(in: NSRect(x: bounds.midX - icon.size.width / 2, y: Self.length + 15 - icon.size.height / 2, width: icon.size.width, height: icon.size.height),
+                  from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
     }
 }

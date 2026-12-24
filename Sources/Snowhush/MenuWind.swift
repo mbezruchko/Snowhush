@@ -1,7 +1,7 @@
 import AppKit
 
-/// Over the dial in the menu's scene: how the wind blows, between a button that lets it wander, filled while it does, and
-/// one that calms it. The menu stays open.
+/// Comes out under the dial in the menu's scene while the pointer is there: how the wind blows, between a button that lets it
+/// wander, filled while it does, and one that calms it. The menu stays open.
 final class MenuWind: NSView {
     var toggled: (Bool) -> Void = { _ in }
     var reset: () -> Void = {}
@@ -21,6 +21,11 @@ final class MenuWind: NSView {
         didSet { if summary != oldValue { needsDisplay = true } }
     }
 
+    /// How far it has come out, from 0 to 1.
+    var shown: CGFloat = 0 {
+        didSet { if shown != oldValue { needsDisplay = true } }
+    }
+
     private enum Button: CaseIterable { case random, reset }
 
     private var hovered: Button? {
@@ -34,10 +39,10 @@ final class MenuWind: NSView {
         didSet { if pressed != oldValue { needsDisplay = true } }
     }
 
-    private static let button = NSSize(width: 32, height: 26)
+    private static let button = NSSize(width: 26, height: 22)
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 130, height: Self.button.height + 4))
+        super.init(frame: NSRect(x: 0, y: 0, width: 108, height: Self.button.height + 4))
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(tr("wind"))
@@ -58,6 +63,7 @@ final class MenuWind: NSView {
     }
 
     private func button(at event: NSEvent) -> Button? {
+        guard shown > 0 else { return nil }
         let point = convert(event.locationInWindow, from: nil)
         return Button.allCases.first { frame(of: $0).contains(point) && isEnabled($0) }
     }
@@ -110,6 +116,14 @@ final class MenuWind: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard shown > 0, let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.setAlpha(shown)
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        defer {
+            context.endTransparencyLayer()
+            context.restoreGState()
+        }
         MenuModes.glass(bounds, radius: 9)
         let room = bounds.width - 2 * Self.button.width - 8
         var size: CGFloat = 11
