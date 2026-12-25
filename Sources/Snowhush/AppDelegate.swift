@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         opacityRow.summaryWhileOpen = true
         opacityRow.toggled = { [unowned self] in
             opacityRow.open.toggle()
-            opacitySliderItem.isHidden = !opacityRow.open
+            opacitySliderItem.fold(!opacityRow.open)
         }
         opacitySlider.changed = { [unowned self] opacity in
             Preferences.fallingOpacity = opacity
@@ -196,18 +196,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         }
         opacitySliderItem = NSMenuItem()
         opacitySliderItem.view = opacitySlider
-        opacitySliderItem.isHidden = true
+        opacitySliderItem.fold(true)
         menu.addItem(opacitySliderItem)
         accumulateItem = menu.addItem(withTitle: tr("accumulate"), action: nil, keyEquivalent: "")
         accumulateItem.view = accumulateRow
         accumulateRow.toggled = { [unowned self] in
             accumulateRow.open.toggle()
-            surfacesItem.isHidden = !accumulateRow.open
+            surfacesItem.fold(!accumulateRow.open)
             if !accumulateRow.open { accumulateRow.fit(accumulateItem.title, least: surfacePicker.frame.width) }
         }
         surfacesItem = NSMenuItem()
         surfacesItem.view = surfacePicker
-        surfacesItem.isHidden = true
+        surfacesItem.fold(true)
         surfacePicker.toggled = { [unowned self] surface in toggle(surface) }
         menu.addItem(surfacesItem)
         windItem = menu.addItem(withTitle: tr("wind"), action: nil, keyEquivalent: "")
@@ -215,8 +215,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         windRow.summaryWhileOpen = true
         windRow.toggled = { [unowned self] in
             windRow.open.toggle()
-            windPadItem.isHidden = !windRow.open
-            windButtonsItem.isHidden = !windRow.open
+            windPadItem.fold(!windRow.open)
+            windButtonsItem.fold(!windRow.open)
         }
         windPad.changed = { [unowned self] wind in
             Preferences.wind = wind
@@ -227,13 +227,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         windPad.stoppedWandering = { [unowned self] in wander(false) }
         windPadItem = NSMenuItem()
         windPadItem.view = windPad
-        windPadItem.isHidden = true
+        windPadItem.fold(true)
         menu.addItem(windPadItem)
         windButtons.toggled = { [unowned self] in wander($0) }
         windButtons.reset = { [unowned self] in resetWind() }
         windButtonsItem = NSMenuItem()
         windButtonsItem.view = windButtons
-        windButtonsItem.isHidden = true
+        windButtonsItem.fold(true)
         menu.addItem(windButtonsItem)
         let modes = NSMenu()
         modes.autoenablesItems = false
@@ -345,7 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         for (item, mode) in modeItems { item.state = modes.contains(mode) ? .on : .off }
         // Rain neither heaps up nor lies about to clear away.
         let heaps = modes.filter { $0 != .rain }
-        meltItem.isHidden = heaps.isEmpty
+        meltItem.fold(heaps.isEmpty)
         clearItem.isHidden = heaps.isEmpty
         meltItem.title = tr(heaps.contains(.snow) ? "melt.snow" : heaps == [.blossom] ? "melt.blossom" : "melt.autumn")
         clearItem.title = tr("clear", heaps)
@@ -567,7 +567,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         let invite = room.invite != nil ? tr("fight.copy") : tr("fight.invite")
         fightInviteItem?.title = invite
         (fightInviteItem?.view as? MenuToggle)?.fit(invite)
-        fightLeaveItem?.isHidden = room.state == .none
+        fightLeaveItem?.fold(room.state == .none)
         if let notice = fightNotice {
             status.isHidden = false
             status.title = notice
@@ -754,5 +754,19 @@ extension NSMenuItem {
             .foregroundColor: NSColor.secondaryLabelColor,
         ])
         return item
+    }
+
+    /// Hides the item, or brings it back. Before macOS 14 menus go on showing the view of a hidden item, so there the
+    /// view is put aside with it.
+    fileprivate func fold(_ away: Bool) {
+        isHidden = away
+        if #available(macOS 14, *) { return }
+        if away, let view {
+            representedObject = view
+            self.view = nil
+        } else if !away, let kept = representedObject as? NSView {
+            representedObject = nil
+            view = kept
+        }
     }
 }

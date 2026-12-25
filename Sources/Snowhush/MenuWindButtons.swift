@@ -53,6 +53,9 @@ final class MenuWindButtons: NSView {
 
     override var isFlipped: Bool { true }
 
+    // Before macOS 14 a row in a menu gets no click without it.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     private func frame(of button: Button) -> NSRect {
         let right = bounds.width - Self.inset - Self.resetWidth
         return switch button {

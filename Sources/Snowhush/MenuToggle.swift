@@ -36,6 +36,9 @@ final class MenuToggle: NSView {
 
     override var isFlipped: Bool { true }
 
+    // Before macOS 14 a row in a menu gets no click without it.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     /// Widens the row to fit `title`: a menu sizes itself to its rows' views, not to their items' titles.
     func fit(_ title: String) {
         let text = NSAttributedString(string: title, attributes: [.font: NSFont.menuFont(ofSize: 0)])

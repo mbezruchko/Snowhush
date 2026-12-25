@@ -32,6 +32,9 @@ final class MenuDisclosure: NSView {
 
     override var isFlipped: Bool { true }
 
+    // Before macOS 14 a row in a menu gets no click without it.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
@@ -148,6 +151,9 @@ final class SurfacePicker: NSView {
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
+
+    // Before macOS 14 a row in a menu gets no click without it.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
