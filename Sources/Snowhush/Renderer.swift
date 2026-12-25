@@ -376,22 +376,28 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// The garland's lowest bulbs, in three bunches across the tree, light the drift round its foot.
     private func light(_ uniforms: inout Uniforms, from tree: ChristmasTree) {
-        var sums = [(place: SIMD2<Float>, color: SIMD3<Float>, count: Float)](repeating: (.zero, .zero, 0), count: 3)
+        // Place and count, and colour, of each bunch: left, middle, right.
+        var left = (SIMD3<Float>.zero, SIMD3<Float>.zero), middle = left, right = left
         for bulb in tree.bulbs {
             let place = tree.bulbPosition(bulb)
             guard place.y < tree.base.y + 80 else { continue }
-            let side = place.x < tree.base.x - 18 ? 0 : place.x > tree.base.x + 18 ? 2 : 1
-            sums[side].place += place
-            sums[side].color += bulb.color * bulb.brightness
-            sums[side].count += 1
+            let at = SIMD3(place, 1), color = bulb.color * bulb.brightness
+            if place.x < tree.base.x - 18 {
+                left = (left.0 + at, left.1 + color)
+            } else if place.x > tree.base.x + 18 {
+                right = (right.0 + at, right.1 + color)
+            } else {
+                middle = (middle.0 + at, middle.1 + color)
+            }
         }
-        let lights = sums.map { sum -> (SIMD4<Float>, SIMD4<Float>) in
-            guard sum.count > 0 else { return (.zero, .zero) }
-            let place = sum.place / sum.count
-            return (SIMD4(place.x, max(place.y - 20, tree.base.y), 60, 0.32), SIMD4(sum.color / sum.count, 0))
+        func light(_ bunch: (SIMD3<Float>, SIMD3<Float>)) -> (SIMD4<Float>, SIMD4<Float>) {
+            guard bunch.0.z > 0 else { return (.zero, .zero) }
+            let place = SIMD2(bunch.0.x, bunch.0.y) / bunch.0.z
+            return (SIMD4(place.x, max(place.y - 20, tree.base.y), 60, 0.32), SIMD4(bunch.1 / bunch.0.z, 0))
         }
-        uniforms.garland = (lights[0].0, lights[1].0, lights[2].0)
-        uniforms.garlandColors = (lights[0].1, lights[1].1, lights[2].1)
+        let lights = (light(left), light(middle), light(right))
+        uniforms.garland = (lights.0.0, lights.1.0, lights.2.0)
+        uniforms.garlandColors = (lights.0.1, lights.1.1, lights.2.1)
         // At midnight the bursts light the snow instead, the brightest ones.
         guard let flashes = simulation.fireworks?.lights, !flashes.isEmpty else { return }
         let slots = (0..<3).map { k -> (SIMD4<Float>, SIMD4<Float>) in
