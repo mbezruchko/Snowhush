@@ -533,6 +533,8 @@ pub struct SnowSimulation {
     layers: Vec<SnowLayer>,
     /// Where each of the layers can catch something falling this step.
     spans: Vec<Span>,
+    /// How high each flake was before this step moved it on.
+    flakes_from: Vec<f32>,
     ids: Vec<WindowId>,
     /// Snow on windows that left the screen for another desktop, kept until the window shows up again, with when it left.
     dormant: HashMap<WindowId, (SnowLayer, f64)>,
@@ -609,6 +611,7 @@ impl SnowSimulation {
             scattered_until: -10.0,
             layers: vec![ground],
             spans: Vec::new(),
+            flakes_from: Vec::new(),
             ids: vec![0],
             dormant: HashMap::new(),
             parking: Vec::new(),
@@ -1475,22 +1478,19 @@ impl SnowSimulation {
         }));
     }
 
-    fn advance_flakes(&mut self, dt: f32) {
-        if self.picture.top > 0.0 {
-            self.cover_picture();
-        }
+    /// Moves every flake on, noting how high each was, and counts them by kind.
+    fn drift_flakes(&mut self, dt: f32) {
         let wind = self.air.breeze() + self.air.slide_wind;
         // A desktop's wind is short: the flakes take it up faster than the slow breeze, or it would be gone first.
         let follow = (dt * (1.2 + self.air.slide_wind.abs() * 0.03)).min(1.0);
         let settle = (dt * 1.6).min(1.0);
         let lift = self.air.fall_scale();
         let wake = self.air.cursor_wake();
-        self.air.airborne = self.kind_counts();
-
-        let mut i = self.air.flakes.len();
-        while i > 0 {
-            i -= 1;
-            let mut flake = self.air.flakes[i];
+        let mut airborne = [0; 4];
+        self.flakes_from.clear();
+        self.flakes_from.reserve(self.air.flakes.len());
+        for flake in &mut self.air.flakes {
+            airborne[flake.kind.index()] += 1;
             if flake.blown != 0.0 {
                 // The nearer the flake, the faster the gust seems to carry it.
                 flake.velocity.x += (flake.blown * GUST_WIND * (1.3 + 1.3 * flake.depth) - flake.velocity.x) * (dt * 2.5).min(1.0);
@@ -1515,9 +1515,53 @@ impl SnowSimulation {
             if flake.tint_amount > 0.0 {
                 flake.tint_amount = (flake.tint_amount - dt * 1.3).max(0.0);
             }
-            let previous_y = flake.position.y;
-            flake.position += motion(&flake) * dt;
+            self.flakes_from.push(flake.position.y);
+            flake.position += motion(flake) * dt;
+            if flake.blown != 0.0 {
+                continue;
+            }
+            if flake.position.x < -30.0 {
+                flake.position.x += self.width + 60.0;
+            } else if flake.position.x > self.width + 30.0 {
+                flake.position.x -= self.width + 60.0;
+            }
+        }
+        self.air.airborne = airborne;
+    }
 
+    /// The last flake before `end` that may have come to something this step: a surface, the bottom of the screen or,
+    /// blown, its edge. Most are in mid-air, and are passed over at a glance.
+    fn flake_to_look(&self, end: usize) -> Option<usize> {
+        let settling = self.accumulates || self.air.airborne[Mode::Rain.index()] > 0;
+        let tree_top = self.tree.as_ref().map_or(-f32::MAX, |tree| tree.base.y + TREE_HEIGHT);
+        let ground = self.spans[0].high;
+        let lent = !self.borrowed.is_empty();
+        self.air.flakes[..end].iter().zip(&self.flakes_from[..end]).enumerate().rev().find_map(|(i, (flake, &from))| {
+            let y = flake.position.y;
+            if flake.blown != 0.0 || y < 0.0 {
+                return Some(i);
+            }
+            if !flake.settles {
+                return None;
+            }
+            // Each flake in the picture is looked at one step in four: it falls a few points meanwhile, far too little to
+            // miss the surface it is coming down to.
+            let in_picture = i.wrapping_add(self.picture.turn) & 3 == 0 && self.picture_depth && y < self.picture.top;
+            let lands = settling && (y <= ground || lent || self.spans[1..].iter().any(|span| (y <= span.high) & (from >= span.low)));
+            (y < tree_top || in_picture || lands).then_some(i)
+        })
+    }
+
+    fn advance_flakes(&mut self, dt: f32) {
+        if self.picture.top > 0.0 {
+            self.cover_picture();
+        }
+        self.drift_flakes(dt);
+        let mut end = self.air.flakes.len();
+        while let Some(i) = self.flake_to_look(end) {
+            end = i;
+            let flake = self.air.flakes[i];
+            let previous_y = self.flakes_from[i];
             if flake.blown != 0.0 && self.crossed(flake.position) {
                 self.strays.push(Stray::flake(flake));
                 self.air.flakes.swap_remove(i);
@@ -1527,12 +1571,6 @@ impl SnowSimulation {
                 self.air.flakes.swap_remove(i);
                 continue;
             }
-            if flake.position.x < -30.0 {
-                flake.position.x += self.width + 60.0;
-            } else if flake.position.x > self.width + 30.0 {
-                flake.position.x -= self.width + 60.0;
-            }
-
             if flake.settles
                 && self.accumulates
                 && flake.blown == 0.0
@@ -1544,8 +1582,6 @@ impl SnowSimulation {
                 self.recycle(i);
                 continue;
             }
-            // Each flake in the picture is looked at one step in four: it falls a few points meanwhile, far too little to
-            // miss the surface it is coming down to.
             if (i.wrapping_add(self.picture.turn)) & 3 == 0
                 && flake.settles
                 && self.picture_depth
@@ -1574,13 +1610,13 @@ impl SnowSimulation {
                         self.recycle(i);
                         continue;
                     }
-                    self.spans[li].high = f32::MAX;
                     if self.snowfall_held && flake.mass < 1.0 && li == 0 {
                         self.snowfall_held = false;
                         self.snowfall_released = true;
                         self.update_target();
                     }
                     if flake.leaf > 0.0 {
+                        self.spans[li].high = f32::MAX;
                         let petal = flake.petal();
                         let flip = if is_flower(petal, flake.leaf) {
                             flower_tilt(self.air.clock, flake.leaf, flake.phase).0
@@ -1594,6 +1630,8 @@ impl SnowSimulation {
                         let layer = &mut self.layers[li];
                         let amount = flake.size * flake.size * DEPOSITION * flake.mass * layer.fill(column);
                         layer.deposit(amount, flake.position.x, true, Blend::SNOW);
+                        // Only there can it reach any higher than it did.
+                        self.spans[li].high = self.spans[li].high.max(layer.base().y + layer.highest_around(column));
                     }
                     self.air.heights_changed = true;
                     self.recycle(i);
@@ -1602,10 +1640,7 @@ impl SnowSimulation {
             }
             if flake.position.y < -flake.size * 2.0 {
                 self.recycle(i);
-                continue;
             }
-
-            self.air.flakes[i] = flake;
         }
     }
 

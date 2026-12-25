@@ -376,22 +376,28 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// The garland's lowest bulbs, in three bunches across the tree, light the drift round its foot.
     private func light(_ uniforms: inout Uniforms, from tree: ChristmasTree) {
-        var sums = [(place: SIMD2<Float>, color: SIMD3<Float>, count: Float)](repeating: (.zero, .zero, 0), count: 3)
+        // Place and count, and colour, of each bunch: left, middle, right.
+        var left = (SIMD3<Float>.zero, SIMD3<Float>.zero), middle = left, right = left
         for bulb in tree.bulbs {
             let place = tree.bulbPosition(bulb)
             guard place.y < tree.base.y + 80 else { continue }
-            let side = place.x < tree.base.x - 18 ? 0 : place.x > tree.base.x + 18 ? 2 : 1
-            sums[side].place += place
-            sums[side].color += bulb.color * bulb.brightness
-            sums[side].count += 1
+            let at = SIMD3(place, 1), color = bulb.color * bulb.brightness
+            if place.x < tree.base.x - 18 {
+                left = (left.0 + at, left.1 + color)
+            } else if place.x > tree.base.x + 18 {
+                right = (right.0 + at, right.1 + color)
+            } else {
+                middle = (middle.0 + at, middle.1 + color)
+            }
         }
-        let lights = sums.map { sum -> (SIMD4<Float>, SIMD4<Float>) in
-            guard sum.count > 0 else { return (.zero, .zero) }
-            let place = sum.place / sum.count
-            return (SIMD4(place.x, max(place.y - 20, tree.base.y), 60, 0.32), SIMD4(sum.color / sum.count, 0))
+        func light(_ bunch: (SIMD3<Float>, SIMD3<Float>)) -> (SIMD4<Float>, SIMD4<Float>) {
+            guard bunch.0.z > 0 else { return (.zero, .zero) }
+            let place = SIMD2(bunch.0.x, bunch.0.y) / bunch.0.z
+            return (SIMD4(place.x, max(place.y - 20, tree.base.y), 60, 0.32), SIMD4(bunch.1 / bunch.0.z, 0))
         }
-        uniforms.garland = (lights[0].0, lights[1].0, lights[2].0)
-        uniforms.garlandColors = (lights[0].1, lights[1].1, lights[2].1)
+        let lights = (light(left), light(middle), light(right))
+        uniforms.garland = (lights.0.0, lights.1.0, lights.2.0)
+        uniforms.garlandColors = (lights.0.1, lights.1.1, lights.2.1)
         // At midnight the bursts light the snow instead, the brightest ones.
         guard let flashes = simulation.fireworks?.lights, !flashes.isEmpty else { return }
         let slots = (0..<3).map { k -> (SIMD4<Float>, SIMD4<Float>) in
@@ -484,9 +490,66 @@ final class Renderer: NSObject, MTKViewDelegate {
         return MTLScissorRect(x: Int(left), y: Int(top), width: Int(right - left), height: Int(bottom - top))
     }
 
+    /// What the Dock's strip last showed, to tell whether it would come out the same again: its piles, the light on them,
+    /// and their snow's surface, bed and makeup, column by column.
+    private var dockPiles: [PileLayer] = []
+    private var dockLight: [SIMD4<Float>] = []
+    private var dockColumns: [Float] = []
+
+    private static func light(in uniforms: Uniforms) -> [SIMD4<Float>] {
+        [uniforms.light, uniforms.shadowTint, uniforms.rim, uniforms.lantern, uniforms.shake,
+         uniforms.pumpkins.0, uniforms.pumpkins.1, uniforms.pumpkins.2, uniforms.garland.0, uniforms.garland.1, uniforms.garland.2,
+         SIMD4(uniforms.scale, uniforms.autumn, uniforms.blossom, uniforms.wilt)]
+    }
+
+    /// Whether the strip would show what it does already, but for its glints: its snow within a twentieth of a pixel, the
+    /// rest the same.
+    private func dockStands(_ piles: [PileLayer], light: [SIMD4<Float>], heights: MTLBuffer) -> Bool {
+        guard piles.count == dockPiles.count, light == dockLight else { return false }
+        let values = heights.contents().assumingMemoryBound(to: Float.self)
+        return dockColumns.withUnsafeBufferPointer { shown in
+            var start = 0
+            for (pile, last) in zip(piles, dockPiles) {
+                let count = pile.count * SnowLayer.rows
+                guard pile.count == last.count, pile.bottom == last.bottom, pile.occluders == last.occluders, start + count <= shown.count,
+                      abs(pile.origin.x - last.origin.x) < 0.05, abs(pile.origin.y - last.origin.y) < 0.05,
+                      abs(pile.top - last.top) < 0.05, abs(pile.drift - last.drift) < 0.05 else { return false }
+                let now = UnsafeRawPointer(values + pile.offset), then = UnsafeRawPointer(shown.baseAddress! + start)
+                var i = 0
+                while i + 8 <= count {
+                    let at = i * MemoryLayout<Float>.stride
+                    let change = now.loadUnaligned(fromByteOffset: at, as: SIMD8<Float>.self) - then.loadUnaligned(fromByteOffset: at, as: SIMD8<Float>.self)
+                    if any((change .> 0.05) .| (change .< -0.05)) { return false }
+                    i += 8
+                }
+                while i < count {
+                    if abs(values[pile.offset + i] - shown[start + i]) > 0.05 { return false }
+                    i += 1
+                }
+                start += count
+            }
+            return true
+        }
+    }
+
+    private func keepDock(_ piles: [PileLayer], light: [SIMD4<Float>], heights: MTLBuffer) {
+        dockPiles = piles
+        dockLight = light
+        let values = heights.contents().assumingMemoryBound(to: Float.self)
+        dockColumns.removeAll(keepingCapacity: true)
+        for pile in piles { dockColumns.append(contentsOf: UnsafeBufferPointer(start: values + pile.offset, count: pile.count * SnowLayer.rows)) }
+    }
+
+    private var dockDrawnAt: Float = 0
+    /// With its snow lying still, the strip is drawn again only this often, in seconds, for its glints and the lights
+    /// playing on it, which come and go far slower than that.
+    private static let dockRefresh: Float = 1.0 / 32
+
     /// Draws the Dock's snow into its own strip below the Dock, and clears the strip once after the snow is gone.
     private func encodeDock(_ piles: [PileLayer], into commandBuffer: MTLCommandBuffer, uniforms: Uniforms, heights: MTLBuffer) {
         guard let dockOverlay, !piles.isEmpty || dockDrawn else { return }
+        let light = Self.light(in: uniforms)
+        if dockDrawn, !piles.isEmpty, uniforms.time >= dockDrawnAt, uniforms.time - dockDrawnAt < Self.dockRefresh, dockStands(piles, light: light, heights: heights) { return }
         let top = piles.map { CGFloat($0.origin.y + $0.top) + Self.crumbReach }.max()
         guard let frame = top.map({ dockOverlay.nextFrame(reaching: $0) }) ?? dockOverlay.emptyFrame(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: frame.pass) else { return }
@@ -496,6 +559,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         encoder.endEncoding()
         commandBuffer.present(frame.drawable)
         dockDrawn = !piles.isEmpty
+        keepDock(piles, light: light, heights: heights)
+        dockDrawnAt = uniforms.time
         guard piles.isEmpty else { return }
         // The strip shrank to a line; its larger frames go only once another is handed out.
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.handBack) { [weak self] in

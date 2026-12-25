@@ -220,6 +220,9 @@ impl SnowLayer {
 
     /// What the whole layer is made of.
     pub fn overall(&self) -> Blend {
+        if !self.holds_leaves() {
+            return Blend::SNOW;
+        }
         let total: f32 = self.heights.iter().sum();
         if total <= 0.0 {
             return Blend::SNOW;
@@ -227,6 +230,11 @@ impl SnowLayer {
         let leaves: f32 = self.leaves.iter().sum();
         let petals: f32 = self.petals.iter().sum();
         Blend { leaves: (leaves / total).min(1.0), petals: (petals / total).min(1.0) }
+    }
+
+    /// Whether any leaves lie in it: only snow, as it is most of the time, needs none of the work on them.
+    fn holds_leaves(&self) -> bool {
+        self.leaves.iter().fold(false, |any, &leaves| any | (leaves != 0.0))
     }
 
     /// Moves the snow one column along its support and returns the column that slid off the end: its height, where
@@ -332,7 +340,19 @@ impl SnowLayer {
 
     /// The deepest its snow is now, whatever `top` was at the end of the last step.
     pub fn highest(&self) -> f32 {
-        self.heights.iter().copied().fold(0.0, f32::max)
+        let mut most = [0.0f32; LANES];
+        let (eights, rest) = self.heights.as_chunks::<LANES>();
+        for eight in eights {
+            for (most, &height) in most.iter_mut().zip(eight) {
+                *most = if height > *most { height } else { *most };
+            }
+        }
+        most.iter().chain(rest).copied().fold(0.0, f32::max)
+    }
+
+    /// The deepest its snow is as far from column `i` as a landing flake's snow spreads.
+    pub fn highest_around(&self, i: usize) -> f32 {
+        self.heights[i.saturating_sub(2)..(i + 3).min(self.heights.len())].iter().copied().fold(0.0, f32::max)
     }
 
     pub fn refresh_top(&mut self) {
@@ -424,6 +444,8 @@ impl SnowLayer {
 
     /// Slumps slopes steeper than the angle of repose and rounds crests, measured on the snow surface over the bed,
     /// so snow slides off rounded corners. Open layers shed what slides past their ends into `spill`.
+    /// Nearly all of the snow lies still at any moment: eight columns at a time are looked over for the next one that
+    /// moves, and only those are worked through one by one.
     pub fn relax(&mut self, repose: f32, rounding: f32) -> bool {
         let count = self.heights.len();
         if count <= 1 || self.top <= 0.0 {
@@ -450,8 +472,18 @@ impl SnowLayer {
         for pass in 0..6 {
             let mut shifted = false;
             let forward = (pass % 2 == 0) == forward_first;
-            for k in 0..count - 1 {
-                let i = if forward { k } else { count - 2 - k };
+            let pairs = count - 1;
+            let mut k = 0;
+            while k < pairs {
+                if k % LANES == 0 && k + LANES <= pairs {
+                    let first = if forward { k } else { pairs - k - LANES };
+                    if !steep(b, h, first, limit, steepest) {
+                        k += LANES;
+                        continue;
+                    }
+                }
+                let i = if forward { k } else { pairs - 1 - k };
+                k += 1;
                 if held[i] || held[i + 1] {
                     continue;
                 }
@@ -497,7 +529,15 @@ impl SnowLayer {
             }
         }
         // Pulls each slope toward its neighbours' average: rounds crests and notches, leaves even slopes alone.
-        for i in 1..count.saturating_sub(2).max(1) {
+        let last = count.saturating_sub(2).max(1);
+        let mut next = 1;
+        while next < last {
+            if next % LANES == 1 && next + LANES <= last && !kinked(b, h, next) {
+                next += LANES;
+                continue;
+            }
+            let i = next;
+            next += 1;
             if held[i - 1] || held[i] || held[i + 1] || held[i + 2] {
                 continue;
             }
@@ -528,6 +568,24 @@ impl SnowLayer {
             return false;
         }
         let mut fastest: f32 = 0.0;
+        if !self.holds_leaves() {
+            // Snow alone, eight columns at a time.
+            let mut losses = [0.0f32; LANES];
+            for (heights, packed) in self.heights.chunks_mut(LANES).zip(self.packed.chunks_mut(LANES)) {
+                for ((h, p), most) in heights.iter_mut().zip(packed).zip(&mut losses) {
+                    let over = *h - floor;
+                    let over = if over > 0.0 { over } else { 0.0 };
+                    let loss = (rate + over / settle) * dt;
+                    let loss = if loss < *h { loss } else { *h };
+                    let left = *h - loss;
+                    let snowy = *h > 0.0;
+                    *most = if snowy & (loss > *most) { loss } else { *most };
+                    *p = if snowy & (left < *p) { left } else { *p };
+                    *h = if snowy { left } else { *h };
+                }
+            }
+            return losses.iter().any(|&loss| loss > 0.01);
+        }
         for i in 0..self.heights.len() {
             let h = self.heights[i];
             if h <= 0.0 {
@@ -561,6 +619,21 @@ impl SnowLayer {
             let height = smoothed(&self.heights, i);
             (height > 0.0).then(|| ((smoothed(&self.leaves, i) / height).min(1.0), kind(i)))
         };
+        if count > 1 && !self.holds_leaves() {
+            // Snow alone: every column's makeup is nothing.
+            let (surfaces, rest) = buffer[..Self::ROWS * count].split_at_mut(count);
+            let (beds, makeups) = rest.split_at_mut(count);
+            let (h, b) = (&self.heights[..count], &self.bed[..count]);
+            for i in [0, count - 1] {
+                surfaces[i] = b[i] + smoothed(h, i) * grown;
+            }
+            for ((surface, near), bed) in surfaces[1..count - 1].iter_mut().zip(h.windows(3)).zip(&b[1..count - 1]) {
+                *surface = bed + (0.25 * near[0] + 0.5 * near[1] + 0.25 * near[2]) * grown;
+            }
+            beds.copy_from_slice(b);
+            makeups.fill(0.0);
+            return;
+        }
         // Only ever written: on Windows the buffer is mapped GPU memory, write-combined, and slow to read back.
         // A bare column takes the makeup of the nearest snow before it, or else after it, or the shader would blend a
         // heap's end with snow that isn't there.
@@ -611,6 +684,34 @@ impl SnowLayer {
             })
             .collect();
     }
+}
+
+/// How many columns are looked over at once.
+const LANES: usize = 8;
+
+/// Whether any of the eight pairs of columns from `i` on is steeper than snow holds.
+#[inline(always)]
+fn steep(b: &[f32], h: &[f32], i: usize, limit: f32, steepest: f32) -> bool {
+    let (b, h) = (&b[i..i + LANES + 1], &h[i..i + LANES + 1]);
+    let mut any = false;
+    for k in 0..LANES {
+        let difference = (b[k] + h[k]) - (b[k + 1] + h[k + 1]);
+        let fall = b[k] - b[k + 1];
+        any |= (difference > limit + fall.clamp(0.0, steepest) + 0.01) | (difference < -(limit + (-fall).clamp(0.0, steepest)) - 0.01);
+    }
+    any
+}
+
+/// Whether the snow bends anywhere enough to round off, in the eight columns from `i` on.
+#[inline(always)]
+fn kinked(b: &[f32], h: &[f32], i: usize) -> bool {
+    let (b, h) = (&b[i - 1..i + LANES + 2], &h[i - 1..i + LANES + 2]);
+    let mut any = false;
+    for k in 0..LANES {
+        let (s0, s1, s2, s3) = (b[k] + h[k], b[k + 1] + h[k + 1], b[k + 2] + h[k + 2], b[k + 3] + h[k + 3]);
+        any |= ((s1 - s2) - 0.5 * ((s0 - s1) + (s2 - s3))).abs() > 0.02;
+    }
+    any
 }
 
 /// Moves snow between columns, packed snow and leaves in proportion.

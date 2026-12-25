@@ -14,7 +14,9 @@ extension Wallpaper {
         let width: Int
         let height: Int
 
+        /// Nil also before macOS 14, which can't run it.
         init?(url: URL) {
+            guard #available(macOS 14, *) else { return nil }
             let configuration = MLModelConfiguration()
             configuration.computeUnits = .cpuAndNeuralEngine
             guard let model = try? MLModel(contentsOf: url, configuration: configuration),

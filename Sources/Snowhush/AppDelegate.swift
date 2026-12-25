@@ -1,6 +1,5 @@
 import AppKit
 import MetalKit
-import ServiceManagement
 import Sparkle
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUStandardUserDriverDelegate {
@@ -68,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
             return
         }
         Preferences.registerDefaults()
+        LoginItem.carryOver()
         guard let device = Self.lowPowerDevice() ?? MTLCreateSystemDefaultDevice() else {
             NSApp.terminate(nil)
             return
@@ -176,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         menu.delegate = self
         menu.autoenablesItems = false
 
-        menu.addItem(.sectionHeader(title: tr("intensity")))
+        menu.addItem(.header(tr("intensity")))
         intensitySlider.changed = { [unowned self] in select(intensity: $0) }
         let intensityItem = NSMenuItem()
         intensityItem.view = intensitySlider
@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         opacityRow.summaryWhileOpen = true
         opacityRow.toggled = { [unowned self] in
             opacityRow.open.toggle()
-            opacitySliderItem.isHidden = !opacityRow.open
+            opacitySliderItem.fold(!opacityRow.open)
         }
         opacitySlider.changed = { [unowned self] opacity in
             Preferences.fallingOpacity = opacity
@@ -196,18 +196,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         }
         opacitySliderItem = NSMenuItem()
         opacitySliderItem.view = opacitySlider
-        opacitySliderItem.isHidden = true
+        opacitySliderItem.fold(true)
         menu.addItem(opacitySliderItem)
         accumulateItem = menu.addItem(withTitle: tr("accumulate"), action: nil, keyEquivalent: "")
         accumulateItem.view = accumulateRow
         accumulateRow.toggled = { [unowned self] in
             accumulateRow.open.toggle()
-            surfacesItem.isHidden = !accumulateRow.open
+            surfacesItem.fold(!accumulateRow.open)
             if !accumulateRow.open { accumulateRow.fit(accumulateItem.title, least: surfacePicker.frame.width) }
         }
         surfacesItem = NSMenuItem()
         surfacesItem.view = surfacePicker
-        surfacesItem.isHidden = true
+        surfacesItem.fold(true)
         surfacePicker.toggled = { [unowned self] surface in toggle(surface) }
         menu.addItem(surfacesItem)
         windItem = menu.addItem(withTitle: tr("wind"), action: nil, keyEquivalent: "")
@@ -215,8 +215,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         windRow.summaryWhileOpen = true
         windRow.toggled = { [unowned self] in
             windRow.open.toggle()
-            windPadItem.isHidden = !windRow.open
-            windButtonsItem.isHidden = !windRow.open
+            windPadItem.fold(!windRow.open)
+            windButtonsItem.fold(!windRow.open)
         }
         windPad.changed = { [unowned self] wind in
             Preferences.wind = wind
@@ -227,13 +227,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         windPad.stoppedWandering = { [unowned self] in wander(false) }
         windPadItem = NSMenuItem()
         windPadItem.view = windPad
-        windPadItem.isHidden = true
+        windPadItem.fold(true)
         menu.addItem(windPadItem)
         windButtons.toggled = { [unowned self] in wander($0) }
         windButtons.reset = { [unowned self] in resetWind() }
         windButtonsItem = NSMenuItem()
         windButtonsItem.view = windButtons
-        windButtonsItem.isHidden = true
+        windButtonsItem.fold(true)
         menu.addItem(windButtonsItem)
         let modes = NSMenu()
         modes.autoenablesItems = false
@@ -265,17 +265,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         menu.addItem(.separator())
         let settings = NSMenu()
         settings.autoenablesItems = false
-        settings.addItem(.sectionHeader(title: tr("behavior")))
+        settings.addItem(.header(tr("behavior")))
         meltItem = toggle(tr("melt.snow"), #selector(toggleMeltSnow), to: settings)
         deepInteractionItem = toggle(tr("deep"), #selector(toggleDeepInteraction), to: settings)
         settings.addItem(.separator())
-        settings.addItem(.sectionHeader(title: tr("display")))
+        settings.addItem(.header(tr("display")))
         behindWindowsItem = toggle(tr("behind"), #selector(toggleBehindWindows), to: settings)
         fullScreenItem = toggle(tr("full_screen"), #selector(toggleFullScreen), to: settings)
         screenshotsItem = toggle(tr("screenshots"), #selector(toggleScreenshots), to: settings)
         maxPerformanceItem = toggle(tr("performance"), #selector(toggleMaxPerformance), to: settings)
         settings.addItem(.separator())
-        settings.addItem(.sectionHeader(title: tr("general")))
+        settings.addItem(.header(tr("general")))
         loginItem = toggle(tr("login"), #selector(toggleOpenAtLogin), to: settings)
         let updates = settings.addItem(withTitle: tr("updates"), action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
         updates.target = updater
@@ -345,14 +345,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         for (item, mode) in modeItems { item.state = modes.contains(mode) ? .on : .off }
         // Rain neither heaps up nor lies about to clear away.
         let heaps = modes.filter { $0 != .rain }
-        meltItem.isHidden = heaps.isEmpty
+        meltItem.fold(heaps.isEmpty)
         clearItem.isHidden = heaps.isEmpty
         meltItem.title = tr(heaps.contains(.snow) ? "melt.snow" : heaps == [.blossom] ? "melt.blossom" : "melt.autumn")
         clearItem.title = tr("clear", heaps)
         (meltItem.view as? MenuToggle)?.fit(meltItem.title)
         // Top to bottom, as they lie on the screen, the wallpaper behind them all first. Rain splashes on the ground
         // whatever it says.
-        let choices: [Surfaces] = [.wallpaper, .selection, .widgets, .windows, .dock] + (heaps.isEmpty ? [] : [.ground])
+        let choices = ([.wallpaper, .selection, .widgets, .windows, .dock] + (heaps.isEmpty ? [] : [.ground])).filter(Surfaces.offered.contains)
         if surfacePicker.choices != choices { surfacePicker.choices = choices }
         surfacePicker.on = surfaces
         let lit = choices.filter(surfaces.contains)
@@ -375,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         fullScreenItem.state = Preferences.showOverFullScreen ? .on : .off
         fullScreenItem.isEnabled = !behindWindows
         screenshotsItem.state = Preferences.showInScreenshots ? .on : .off
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        loginItem.state = LoginItem.isOn ? .on : .off
     }
 
     /// Lets the wind wander on its own, or has it blow as set.
@@ -471,13 +471,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     }
 
     @objc private func toggleOpenAtLogin() {
-        let service = SMAppService.mainApp
         do {
-            if service.status == .enabled {
-                try service.unregister()
-            } else {
-                try service.register()
-            }
+            try LoginItem.toggle()
         } catch {
             NSLog("Snowhush: login item change failed: \(error)")
         }
@@ -572,7 +567,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         let invite = room.invite != nil ? tr("fight.copy") : tr("fight.invite")
         fightInviteItem?.title = invite
         (fightInviteItem?.view as? MenuToggle)?.fit(invite)
-        fightLeaveItem?.isHidden = room.state == .none
+        fightLeaveItem?.fold(room.state == .none)
         if let notice = fightNotice {
             status.isHidden = false
             status.title = notice
@@ -743,6 +738,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         for snow in screens {
             snow.occlusionChanged()
             snow.setActive(awake && !snow.givesWay && (snow.window.occlusionState.contains(.visible) || snow.fading), asleep: !awake)
+        }
+    }
+}
+
+extension NSMenuItem {
+    /// The title over a group of items. Before macOS 14 menus have none of their own: a small grey row that can't be
+    /// picked, as the system's menus drew them.
+    fileprivate static func header(_ title: String) -> NSMenuItem {
+        if #available(macOS 14, *) { return .sectionHeader(title: title) }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        item.attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ])
+        return item
+    }
+
+    /// Hides the item, or brings it back. Before macOS 14 menus go on showing the view of a hidden item, so there the
+    /// view is put aside with it.
+    fileprivate func fold(_ away: Bool) {
+        isHidden = away
+        if #available(macOS 14, *) { return }
+        if away, let view {
+            representedObject = view
+            self.view = nil
+        } else if !away, let kept = representedObject as? NSView {
+            representedObject = nil
+            view = kept
         }
     }
 }

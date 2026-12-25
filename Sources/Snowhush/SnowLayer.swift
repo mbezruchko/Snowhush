@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 import simd
 
@@ -27,6 +28,8 @@ final class SnowLayer {
     /// How much of each column's height is leaves, and how much of that is petals; the rest is snow.
     private(set) var leaves: [Float]
     private(set) var petals: [Float]
+    /// Whether there may be any leaves in it: only snow, as it is most of the time, needs none of the work on them.
+    private var mayHoldLeaves = false
     /// The bed under each column relative to `origin.y`; zero along a flat edge, negative where a corner rounds off.
     private(set) var bed: [Float]
     private(set) var capacity: [Float] = []
@@ -82,6 +85,11 @@ final class SnowLayer {
     private var supported: [Bool]
     private var supportedRange: ClosedRange<Int>?
     private var parity = false
+    /// How much higher each column may stand than the next, and lower, before snow slides between them, by the bed
+    /// under them; worked out again only as the bed or the angle of repose changes.
+    private var ahead: [Float] = []
+    private var behind: [Float] = []
+    private var steepnessFor: Float = -1
 
     init(origin: SIMD2<Float>, columns: Int, columnWidth: Float, depth: Float, opensAtEdges: Bool, phases: (Float, Float)) {
         self.origin = origin
@@ -143,12 +151,14 @@ final class SnowLayer {
 
     /// What the whole layer is made of.
     var blend: Blend {
+        guard mayHoldLeaves else { return .snow }
         var total: Float = 0, leafTotal: Float = 0, petalTotal: Float = 0
         for i in heights.indices {
             total += heights[i]
             leafTotal += leaves[i]
             petalTotal += petals[i]
         }
+        if leafTotal == 0 { mayHoldLeaves = false }
         guard total > 0 else { return .snow }
         return Blend(leaves: min(leafTotal / total, 1), petals: min(petalTotal / total, 1))
     }
@@ -217,6 +227,7 @@ final class SnowLayer {
         heights = fresh
         leaves = freshLeaves ?? Array(repeating: 0, count: fresh.count)
         petals = freshPetals ?? Array(repeating: 0, count: fresh.count)
+        mayHoldLeaves = freshLeaves != nil
         packed = Array(repeating: 0, count: fresh.count)
         visible = Array(repeating: true, count: fresh.count)
         supported = Array(repeating: false, count: fresh.count)
@@ -242,16 +253,27 @@ final class SnowLayer {
     }
 
     /// The deepest its snow is now, whatever `top` was at the end of the last step.
-    var highest: Float { heights.max() ?? 0 }
+    var highest: Float {
+        guard !heights.isEmpty else { return 0 }
+        return vDSP.maximum(heights)
+    }
+
+    /// The deepest its snow is as far from column `i` as a landing flake's snow spreads.
+    func highest(around i: Int) -> Float {
+        var most: Float = 0
+        for k in max(i - 2, 0)...min(i + 2, heights.count - 1) { most = max(most, heights[k]) }
+        return most
+    }
 
     func refreshTop() {
-        top = heights.max() ?? 0
+        top = highest
     }
 
     /// Adds snow, or what `blend` says, centred on `x` and returns the area that fell outside the layer.
     @discardableResult
     func deposit(_ area: Float, at x: Float, wide: Bool, blend: Blend = .snow) -> Float {
         guard area > 0 else { return 0 }
+        if blend.leaves > 0 { mayHoldLeaves = true }
         let center = Int(((x - base.x) / columnWidth).rounded(.down))
         let amount = area / columnWidth
         let kernel: [(Int, Float)] = wide
@@ -276,6 +298,7 @@ final class SnowLayer {
     func heap(_ area: Float, against edge: Int, inward: Int, slope: Float, blend: Blend = .snow) {
         let amount = area / columnWidth
         guard amount > 0 else { return }
+        if blend.leaves > 0 { mayHoldLeaves = true }
         var low = bed[edge] + heights[edge]
         var high = low + amount
         for _ in 0..<20 {
@@ -331,13 +354,13 @@ final class SnowLayer {
 
     /// Slumps slopes steeper than the angle of repose and rounds crests, measured on the snow surface over the bed,
     /// so snow slides off rounded corners. Open layers shed what slides past their ends into `spill`.
+    /// Nearly all of the snow lies still at any moment: eight columns at a time are looked over for the next one that
+    /// moves, and only those and the ones beside them are worked through one by one.
     func relax(repose: Float, rounding: Float) -> Bool {
         let count = heights.count
         guard count > 1, top > 0 else { return false }
         let limit = repose * columnWidth
-        // Snow clings to its bed: a layer may follow the bed down a rounded corner as far as it is no steeper than
-        // `clingSlope`, on top of the angle of repose its own surface keeps.
-        let steepest = Self.clingSlope * columnWidth
+        if steepnessFor != limit { measureSteepness(limit) }
         let forwardFirst = parity
         parity.toggle()
         var moved = false
@@ -351,6 +374,8 @@ final class SnowLayer {
             leaves.withUnsafeMutableBufferPointer { l in
             petals.withUnsafeMutableBufferPointer { q in
                 bed.withUnsafeBufferPointer { b in
+                ahead.withUnsafeBufferPointer { ahead in
+                behind.withUnsafeBufferPointer { behind in
                     supported.withUnsafeBufferPointer { held in
                         // Moves snow between columns, packed snow and leaves in proportion.
                         func shift(_ amount: Float, from a: Int, to c: Int) {
@@ -374,24 +399,56 @@ final class SnowLayer {
                             l[a] *= 1 - part
                             q[a] *= 1 - part
                         }
+                        let heights = UnsafeRawPointer(h.baseAddress!), beds = UnsafeRawPointer(b.baseAddress!)
+                        let aheads = UnsafeRawPointer(ahead.baseAddress!), behinds = UnsafeRawPointer(behind.baseAddress!)
+                        func surfaces(_ i: Int) -> SIMD8<Float> { Self.eight(beds, i) + Self.eight(heights, i) }
+                        // Whether any of the eight pairs of columns from `i` on is steeper than snow holds.
+                        func steep(_ i: Int) -> Bool {
+                            let difference = surfaces(i) - surfaces(i + 1)
+                            return any((difference .> Self.eight(aheads, i)) .| (difference .< Self.eight(behinds, i)))
+                        }
+                        func slump(_ i: Int) -> Bool {
+                            let difference = (b[i] + h[i]) - (b[i + 1] + h[i + 1])
+                            guard difference > ahead[i] || difference < behind[i], !held[i], !held[i + 1] else { return false }
+                            let fall = b[i] - b[i + 1]
+                            let steepest = Self.clingSlope * columnWidth
+                            if difference > 0 {
+                                let transfer = min((difference - (limit + min(max(fall, 0), steepest))) * 0.5, h[i])
+                                shift(transfer, from: i, to: i + 1)
+                                return transfer > 0
+                            }
+                            let transfer = min((-difference - (limit + min(max(-fall, 0), steepest))) * 0.5, h[i + 1])
+                            shift(transfer, from: i + 1, to: i)
+                            return transfer > 0
+                        }
+                        let pairs = count - 1
                         for pass in 0..<6 {
                             var shifted = false
-                            let forward = (pass % 2 == 0) == forwardFirst
-                            for k in 0..<(count - 1) {
-                                let i = forward ? k : count - 2 - k
-                                if held[i] || held[i + 1] { continue }
-                                let difference = (b[i] + h[i]) - (b[i + 1] + h[i + 1])
-                                let fall = b[i] - b[i + 1]
-                                let ahead = limit + min(max(fall, 0), steepest)
-                                let behind = limit + min(max(-fall, 0), steepest)
-                                if difference > ahead + 0.01 {
-                                    let transfer = min((difference - ahead) * 0.5, h[i])
-                                    shift(transfer, from: i, to: i + 1)
-                                    if transfer > 0 { moved = true; shifted = true }
-                                } else if difference < -behind - 0.01 {
-                                    let transfer = min((-difference - behind) * 0.5, h[i + 1])
-                                    shift(transfer, from: i + 1, to: i)
-                                    if transfer > 0 { moved = true; shifted = true }
+                            if (pass % 2 == 0) == forwardFirst {
+                                var i = 0
+                                while i < pairs {
+                                    if i + 8 <= pairs, !steep(i) {
+                                        i += 8
+                                        continue
+                                    }
+                                    let end = min(i + 8, pairs)
+                                    while i < end {
+                                        if slump(i) { shifted = true }
+                                        i += 1
+                                    }
+                                }
+                            } else {
+                                var i = pairs
+                                while i > 0 {
+                                    if i >= 8, !steep(i - 8) {
+                                        i -= 8
+                                        continue
+                                    }
+                                    let end = max(i - 8, 0)
+                                    while i > end {
+                                        i -= 1
+                                        if slump(i) { shifted = true }
+                                    }
                                 }
                             }
                             if open {
@@ -399,30 +456,46 @@ final class SnowLayer {
                                     let transfer = (h[0] - outside.left - limit) * 0.5
                                     spill(transfer, from: 0)
                                     spilledLeft += transfer
-                                    moved = true
                                     shifted = true
                                 }
                                 if !held[count - 1] && h[count - 1] - outside.right > limit + 0.01 {
                                     let transfer = (h[count - 1] - outside.right - limit) * 0.5
                                     spill(transfer, from: count - 1)
                                     spilledRight += transfer
-                                    moved = true
                                     shifted = true
                                 }
                             }
                             // Nothing moved, so nothing changed: the passes left would find the same and move nothing.
                             if !shifted { break }
+                            moved = true
                         }
                         // Pulls each slope toward its neighbours' average: rounds crests and notches, leaves even slopes alone.
-                        for i in 1..<max(1, count - 2) where !(held[i - 1] || held[i] || held[i + 1] || held[i + 2]) {
-                            let s0 = b[i - 1] + h[i - 1], s1 = b[i] + h[i], s2 = b[i + 1] + h[i + 1], s3 = b[i + 2] + h[i + 2]
-                            let kink = (s1 - s2) - 0.5 * ((s0 - s1) + (s2 - s3))
-                            guard abs(kink) > 0.02 else { continue }
-                            let transfer = kink > 0 ? min(kink * rounding, h[i]) : max(kink * rounding, -h[i + 1])
-                            if transfer > 0 { shift(transfer, from: i, to: i + 1) } else { shift(-transfer, from: i + 1, to: i) }
-                            if abs(transfer) > 0.003 { moved = true }
+                        let last = max(1, count - 2)
+                        var i = 1
+                        while i < last {
+                            if i + 8 <= last {
+                                let s1 = surfaces(i), s2 = surfaces(i + 1)
+                                let bend = (surfaces(i - 1) - s1) + (s2 - surfaces(i + 2))
+                                let kink = (s1 - s2) - 0.5 * bend
+                                if !any((kink .> 0.02) .| (kink .< -0.02)) {
+                                    i += 8
+                                    continue
+                                }
+                            }
+                            let end = min(i + 8, last)
+                            while i < end {
+                                defer { i += 1 }
+                                let s0 = b[i - 1] + h[i - 1], s1 = b[i] + h[i], s2 = b[i + 1] + h[i + 1], s3 = b[i + 2] + h[i + 2]
+                                let kink = (s1 - s2) - 0.5 * ((s0 - s1) + (s2 - s3))
+                                guard abs(kink) > 0.02, !(held[i - 1] || held[i] || held[i + 1] || held[i + 2]) else { continue }
+                                let transfer = kink > 0 ? min(kink * rounding, h[i]) : max(kink * rounding, -h[i + 1])
+                                if transfer > 0 { shift(transfer, from: i, to: i + 1) } else { shift(-transfer, from: i + 1, to: i) }
+                                if abs(transfer) > 0.003 { moved = true }
+                            }
                         }
                     }
+                }
+                }
                 }
             }
             }
@@ -433,11 +506,66 @@ final class SnowLayer {
         return moved
     }
 
+    /// Eight columns' values from column `i` on.
+    @inline(__always)
+    private static func eight(_ values: UnsafeRawPointer, _ i: Int) -> SIMD8<Float> {
+        values.loadUnaligned(fromByteOffset: i * MemoryLayout<Float>.stride, as: SIMD8<Float>.self)
+    }
+
+    @inline(__always)
+    private static func least(_ a: SIMD8<Float>, _ b: SIMD8<Float>) -> SIMD8<Float> { a.replacing(with: b, where: b .< a) }
+    @inline(__always)
+    private static func most(_ a: SIMD8<Float>, _ b: SIMD8<Float>) -> SIMD8<Float> { a.replacing(with: b, where: b .> a) }
+
+    /// Snow clings to its bed: a layer may follow the bed down a rounded corner as far as it is no steeper than
+    /// `clingSlope`, on top of the angle of repose its own surface keeps.
+    private func measureSteepness(_ limit: Float) {
+        steepnessFor = limit
+        let steepest = Self.clingSlope * columnWidth
+        let falls = (0..<max(bed.count - 1, 0)).map { bed[$0] - bed[$0 + 1] }
+        ahead = falls.map { limit + min(max($0, 0), steepest) + 0.01 }
+        behind = falls.map { -(limit + min(max(-$0, 0), steepest)) - 0.01 }
+    }
+
     /// Snow down to `floor` melts slowly; anything heaped above it settles back down over `settle` seconds. Leaves
     /// wither away to nothing: a column partly leaves keeps that much less of its floor.
     func thaw(dt: Float, down floor: Float, rate: Float, settle: Float) -> Bool {
         guard top > 0 else { return false }
         var fastest: Float = 0
+        guard mayHoldLeaves else {
+            // Snow alone, eight columns at a time.
+            let count = heights.count
+            heights.withUnsafeMutableBufferPointer { h in
+                packed.withUnsafeMutableBufferPointer { p in
+                    var i = 0
+                    let heights = UnsafeMutableRawPointer(h.baseAddress!), packs = UnsafeMutableRawPointer(p.baseAddress!)
+                    var losses = SIMD8<Float>(repeating: 0)
+                    while i + 8 <= count {
+                        let height = Self.eight(heights, i)
+                        let loss = Self.least(height, (rate + Self.most(SIMD8(repeating: 0), height - floor) / settle) * dt)
+                        let snowy = height .> 0
+                        let left = height.replacing(with: height - loss, where: snowy)
+                        let pack = Self.eight(packs, i)
+                        let at = i * MemoryLayout<Float>.stride
+                        heights.storeBytes(of: left, toByteOffset: at, as: SIMD8<Float>.self)
+                        packs.storeBytes(of: pack.replacing(with: Self.least(pack, left), where: snowy), toByteOffset: at, as: SIMD8<Float>.self)
+                        losses = Self.most(losses, loss.replacing(with: 0, where: height .<= 0))
+                        i += 8
+                    }
+                    fastest = losses.max()
+                    while i < count {
+                        if h[i] > 0 {
+                            let loss = min(h[i], (rate + max(0, h[i] - floor) / settle) * dt)
+                            h[i] -= loss
+                            p[i] = min(p[i], h[i])
+                            fastest = max(fastest, loss)
+                        }
+                        i += 1
+                    }
+                }
+            }
+            return fastest > 0.01
+        }
         for i in heights.indices where heights[i] > 0 {
             let h = heights[i]
             let kept = floor * (1 - min(leaves[i] / h, 1))
@@ -465,6 +593,36 @@ final class SnowLayer {
         let count = heights.count
         if makeup.count != Self.rows * count { makeup = Array(repeating: 0, count: Self.rows * count) }
         var empty = true
+        guard mayHoldLeaves else {
+            // Snow alone: every column's makeup is nothing, and stays so.
+            makeup.withUnsafeMutableBufferPointer { m in
+                heights.withUnsafeBufferPointer { h in
+                    bed.withUnsafeBufferPointer { b in
+                        let surfaces = m.baseAddress!
+                        func smooth(_ i: Int) {
+                            let l = max(i - 1, 0), r = min(i + 1, count - 1)
+                            surfaces[i] = b[i] + (0.25 * h[l] + 0.5 * h[i] + 0.25 * h[r])
+                        }
+                        let heights = UnsafeRawPointer(h.baseAddress!), beds = UnsafeRawPointer(b.baseAddress!), target = UnsafeMutableRawPointer(surfaces)
+                        if count > 0 { smooth(0) }
+                        var i = 1
+                        while i + 8 < count {
+                            let sides = 0.25 * Self.eight(heights, i - 1) + 0.5 * Self.eight(heights, i)
+                            target.storeBytes(of: Self.eight(beds, i) + (sides + 0.25 * Self.eight(heights, i + 1)), toByteOffset: i * MemoryLayout<Float>.stride, as: SIMD8<Float>.self)
+                            i += 8
+                        }
+                        while i < count {
+                            smooth(i)
+                            i += 1
+                        }
+                        (surfaces + count).update(from: b.baseAddress!, count: count)
+                        (surfaces + 2 * count).update(repeating: 0, count: 2 * count)
+                        buffer.update(from: surfaces, count: Self.rows * count)
+                    }
+                }
+            }
+            return
+        }
         makeup.withUnsafeMutableBufferPointer { m in
             let surfaces = m.baseAddress!, beds = surfaces + count, shares = beds + count, kinds = shares + count
             for i in 0..<count {
@@ -508,6 +666,7 @@ final class SnowLayer {
             return -radius * (1 - pow(max(0, 1 - pow(u, corner.exponent)), 1 / corner.exponent))
         }
         bedDepth = -(bed.min() ?? 0)
+        steepnessFor = -1
     }
 
     private func updateCapacity() {

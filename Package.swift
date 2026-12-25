@@ -6,7 +6,7 @@ let network = Context.packageDirectory + "/build/net"
 
 let package = Package(
     name: "Snowhush",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v12)],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
     ],

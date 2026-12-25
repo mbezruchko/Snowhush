@@ -53,6 +53,9 @@ final class MenuWindPad: NSView {
 
     override var isFlipped: Bool { true }
 
+    // Before macOS 14 a row in a menu gets no click without it.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         frame.contains(point) ? self : nil
     }

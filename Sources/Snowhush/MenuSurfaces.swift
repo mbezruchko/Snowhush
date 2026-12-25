@@ -32,6 +32,9 @@ final class MenuDisclosure: NSView {
 
     override var isFlipped: Bool { true }
 
+    // Before macOS 14 a row in a menu gets no click without it.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
@@ -149,6 +152,9 @@ final class SurfacePicker: NSView {
 
     override var isFlipped: Bool { true }
 
+    // Before macOS 14 a row in a menu gets no click without it.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
@@ -226,9 +232,15 @@ final class SurfacePicker: NSView {
         }
     }
 
+    /// The widget's own symbol came with macOS 15.
+    private static let widget: String = {
+        if #available(macOS 15, *) { return "widget.small" }
+        return "square.grid.2x2"
+    }()
+
     static func drawIcon(_ surface: Surfaces, in box: NSRect, color: NSColor, pointSize: CGFloat = 18) {
         guard surface == .ground else {
-            let symbol = surface == .dock ? "dock.rectangle" : surface == .widgets ? "widget.small" : surface == .wallpaper ? "mountain.2"
+            let symbol = surface == .dock ? "dock.rectangle" : surface == .widgets ? widget : surface == .wallpaper ? "mountain.2"
                 : surface == .selection ? "rectangle.dashed" : "macwindow"
             guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium).applying(.init(paletteColors: [color])))

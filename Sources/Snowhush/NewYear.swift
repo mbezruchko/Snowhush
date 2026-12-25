@@ -20,14 +20,24 @@ enum NewYear {
         if previewsMidnight {
             t = date.timeIntervalSince(launched).truncatingRemainder(dividingBy: 120) - 15
         } else {
-            let parts = Calendar.current.dateComponents([.year, .month], from: date)
-            guard parts.month == 12 || parts.month == 1,
-                  let midnight = Calendar.current.date(from: DateComponents(year: (parts.year ?? 0) + (parts.month == 12 ? 1 : 0), month: 1, day: 1))
-            else { return nil }
+            guard let midnight = midnight(near: date) else { return nil }
             t = date.timeIntervalSince(midnight)
         }
         return t >= -10 && t < 75 ? t : nil
     }
+
+    /// The New Year's midnight of the season `date` is in; nil outside December and January. Asked for every frame, and
+    /// the calendar is slow to ask: worked out again every two seconds.
+    private static func midnight(near date: Date) -> Date? {
+        if let known = knownMidnight, abs(date.timeIntervalSince(known.at)) < 2 { return known.midnight }
+        let parts = Calendar.current.dateComponents([.year, .month], from: date)
+        let midnight = parts.month == 12 || parts.month == 1
+            ? Calendar.current.date(from: DateComponents(year: (parts.year ?? 0) + (parts.month == 12 ? 1 : 0), month: 1, day: 1)) : nil
+        knownMidnight = (midnight, date)
+        return midnight
+    }
+
+    private static var knownMidnight: (midnight: Date?, at: Date)?
 
     /// How many rockets go up a minute through the season: three, and more and more the nearer the New Year is,
     /// twenty at midnight, falling back to three over the hour after.

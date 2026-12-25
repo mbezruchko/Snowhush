@@ -100,10 +100,12 @@ final class WindowTracker {
     private var leaving: [CGWindowID: CFTimeInterval] = [:]
     /// The radius the window server rounds each window's corners with, learnt as the window shows up.
     private var radii: [CGWindowID: CGFloat] = [:]
-    /// A window's corners when the window server can't tell: from macOS 27 every window has the same, tighter ones.
+    /// A window's corners when the window server can't tell: from macOS 27 every window has the same, tighter ones, and
+    /// before macOS 26 they were tighter still.
     private static let defaultRadius: CGFloat = {
         if #available(macOS 27, *) { return 16 }
-        return 18
+        if #available(macOS 26, *) { return 18 }
+        return 10
     }()
     /// A desktop widget's corners, which the window server doesn't round: measured off the widgets themselves, as the
     /// superellipse the snow's bed takes. From macOS 27 they round off further.

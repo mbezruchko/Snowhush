@@ -14,6 +14,12 @@ struct Surfaces: OptionSet {
     /// What the window list is read for: the snow on the wallpaper hides behind every window, and a selection is found
     /// among the windows.
     static let tracked: Surfaces = [.dock, .windows, .widgets, .wallpaper, .selection]
+    /// What there is to settle on here: before macOS 14 the desktop has no widgets, and the network that finds the
+    /// tops of things in the wallpaper doesn't run.
+    static let offered: Surfaces = {
+        if #available(macOS 14, *) { return [.ground, .dock, .windows, .widgets, .wallpaper, .selection] }
+        return [.ground, .dock, .windows, .selection]
+    }()
 }
 
 enum Preferences {
@@ -122,11 +128,12 @@ enum Preferences {
             where defaults.bool(forKey: key) {
                 surfaces.insert(surface)
             }
-            return surfaces
+            return surfaces.intersection(.offered)
         }
         set {
             for (surface, key) in [(Surfaces.ground, groundKey), (.dock, dockKey), (.widgets, widgetsKey), (.windows, snowOnWindowsKey),
-                                   (.wallpaper, wallpaperKey), (.selection, selectionKey)] {
+                                   (.wallpaper, wallpaperKey), (.selection, selectionKey)]
+            where Surfaces.offered.contains(surface) {
                 defaults.set(newValue.contains(surface), forKey: key)
             }
         }
@@ -160,9 +167,15 @@ enum Preferences {
     /// Deep Interaction: the snow falls into the wallpaper's depth, behind what is nearer in it, and what lives in the
     /// wallpaper walks its ground.
     static var depth: Bool {
-        get { defaults.bool(forKey: depthKey) }
-        set { defaults.set(newValue, forKey: depthKey) }
+        get { depthKept }
+        set {
+            depthKept = newValue
+            defaults.set(newValue, forKey: depthKey)
+        }
     }
+
+    /// Asked for every frame, and the defaults are slow to ask.
+    private static var depthKept = defaults.bool(forKey: depthKey)
 
     /// Halloween turned on from the menu, for every day.
     static var halloween: Bool {
