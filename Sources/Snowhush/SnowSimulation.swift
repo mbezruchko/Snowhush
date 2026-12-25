@@ -672,6 +672,8 @@ final class SnowSimulation {
     private var layers: [SnowLayer]
     private var heldLayers: [SnowLayer] = []
     private var flakes: [Flake] = []
+    /// How high each flake was before this step moved it on.
+    private var flakesFrom: [Float] = []
     private var grains: [Grain] = []
     private var motes: [Mote] = []
     private var powder: [Powder] = []
@@ -2460,18 +2462,21 @@ final class SnowSimulation {
     private func landing(x: Float, from: Float, to: Float, here: Bool = true, ground onGround: Bool) -> (layer: SnowLayer, index: Int)? {
         var hit: (layer: SnowLayer, index: Int)?
         var highest = -Float.greatestFiniteMagnitude
-        for k in ledgeSpans.indices where here {
-            let span = ledgeSpans[k]
-            guard to <= span.high, from >= span.low else { continue }
-            let i = Int(((x - span.x) / columnWidth).rounded(.down))
-            guard i >= 0 && i < span.count else { continue }
-            let ledge = ledgeList[k]
-            guard ledge.visible[i] else { continue }
-            let surface = ledge.surface(i)
-            // Entering the snow from above the window's edge counts, even if the surface rose this frame.
-            if from >= ledge.previousBaseY + ledge.bed[i] && to <= surface && surface > highest {
-                hit = (ledge, i)
-                highest = surface
+        if here {
+            ledgeSpans.withUnsafeBufferPointer { spans in
+                for k in spans.indices {
+                    guard to <= spans[k].high, from >= spans[k].low else { continue }
+                    let i = Int(((x - spans[k].x) / columnWidth).rounded(.down))
+                    guard i >= 0 && i < spans[k].count else { continue }
+                    let ledge = ledgeList[k]
+                    guard ledge.visible[i] else { continue }
+                    let surface = ledge.surface(i)
+                    // Entering the snow from above the window's edge counts, even if the surface rose this frame.
+                    if from >= ledge.previousBaseY + ledge.bed[i] && to <= surface && surface > highest {
+                        hit = (ledge, i)
+                        highest = surface
+                    }
+                }
             }
         }
         if let hit { return hit }
@@ -2489,66 +2494,125 @@ final class SnowSimulation {
         }
     }
 
-    private func advanceFlakes(dt: Float) {
-        if pictureTop > 0 { coverPicture() }
+    /// Moves every flake on, noting where each was, and counts them by kind into `airborne`.
+    private func driftFlakes(dt: Float) {
         let wind = breeze() + slideWind
         // A Space's wind is short: the flakes take it up faster than the slow breeze, or it would be gone first.
         let follow = min(1, dt * (1.2 + abs(slideWind) * 0.03))
         let settle = min(1, dt * 1.6)
         let lift = fallScale()
         let wake = cursorWake()
-        airborne = kindCounts()
+        let right = width + 30
+        if flakesFrom.count < flakes.count { flakesFrom = Array(repeating: 0, count: flakes.count * 3 / 2) }
+        for k in airborne.indices { airborne[k] = 0 }
+        flakes.withUnsafeMutableBufferPointer { flakes in
+            flakesFrom.withUnsafeMutableBufferPointer { from in
+                airborne.withUnsafeMutableBufferPointer { airborne in
+                    for i in flakes.indices {
+                        let flake = flakes.baseAddress! + i
+                        airborne[flake.pointee.kind.rawValue] += 1
+                        if flake.pointee.blown != 0 {
+                            // The nearer the flake, the faster the gust seems to carry it.
+                            flake.pointee.velocity.x += (flake.pointee.blown * gustWind * (1.3 + 1.3 * flake.pointee.depth) - flake.pointee.velocity.x) * min(1, dt * 2.5)
+                        } else {
+                            // Rain falls slanted, as wind drives it; snow and leaves only drift.
+                            flake.pointee.velocity.x += (wind * (flake.pointee.rain ? 3 : 1) * (0.35 + 0.65 * flake.pointee.depth) - flake.pointee.velocity.x) * follow
+                        }
+                        flake.pointee.velocity.y += (-flake.pointee.fallSpeed * lift - flake.pointee.velocity.y) * settle
 
-        var i = flakes.count - 1
-        while i >= 0 {
-            var flake = flakes[i]
-            if flake.blown != 0 {
-                // The nearer the flake, the faster the gust seems to carry it.
-                flake.velocity.x += (flake.blown * gustWind * (1.3 + 1.3 * flake.depth) - flake.velocity.x) * min(1, dt * 2.5)
-            } else {
-                // Rain falls slanted, as wind drives it; snow and leaves only drift.
-                flake.velocity.x += (wind * (flake.rain ? 3 : 1) * (0.35 + 0.65 * flake.depth) - flake.velocity.x) * follow
+                        if let wake, !flake.pointee.rain { stir(&flake.pointee.velocity, at: flake.pointee.position, in: wake, dt: dt) }
+
+                        // Harmonic ratios 2.3 and 1.3 stay continuous across the 20π wrap.
+                        flake.pointee.phase += flake.pointee.swayRate * dt
+                        if flake.pointee.phase > phaseWrap { flake.pointee.phase -= phaseWrap }
+                        if flake.pointee.tintAmount > 0 { flake.pointee.tintAmount = max(0, flake.pointee.tintAmount - dt * 1.3) }
+                        from[i] = flake.pointee.position.y
+                        if flake.pointee.leaf == 0 {
+                            // Snow and rain are thousands at once: their three waves are worked out together.
+                            let phase = flake.pointee.phase, velocity = flake.pointee.velocity
+                            let waves = sines(SIMD4(phase + .pi / 2, phase * 2.3 + .pi / 2, phase * 1.3, 0))
+                            flake.pointee.position += SIMD2(velocity.x + (waves.x + 0.3 * waves.y) * flake.pointee.swayAmount, velocity.y * (1 + 0.12 * waves.z)) * dt
+                        } else {
+                            flake.pointee.position += motion(of: flake.pointee) * dt
+                        }
+                        guard flake.pointee.blown == 0 else { continue }
+                        if flake.pointee.position.x < -30 {
+                            flake.pointee.position.x += width + 60
+                        } else if flake.pointee.position.x > right {
+                            flake.pointee.position.x -= width + 60
+                        }
+                    }
+                }
             }
-            flake.velocity.y += (-flake.fallSpeed * lift - flake.velocity.y) * settle
+        }
+    }
 
-            if let wake, !flake.rain { stir(&flake.velocity, at: flake.position, in: wake, dt: dt) }
+    /// The last flake before `end` that may have come to something this step: a surface, the bottom of the screen or,
+    /// blown, its edge. Most are in mid-air, and are passed over at a glance.
+    private func flakeToLook(before end: Int) -> Int? {
+        let settling = accumulates || raining || airborne[Mode.rain.rawValue] > 0
+        let treeTop = tree.map { $0.base.y + ChristmasTree.height } ?? -.greatestFiniteMagnitude
+        let lent = !borrowed.isEmpty
+        return flakes.withUnsafeBufferPointer { flakes in
+            flakesFrom.withUnsafeBufferPointer { from in
+                ledgeSpans.withUnsafeBufferPointer { spans in
+                    var i = end
+                    while i > 0 {
+                        i -= 1
+                        let flake = flakes.baseAddress! + i
+                        let y = flake.pointee.position.y
+                        if flake.pointee.blown != 0 || y < 0 { return i }
+                        guard flake.pointee.settles else { continue }
+                        if y < treeTop { return i }
+                        // Each flake in the picture is looked at one step in four: it falls a few points meanwhile, far
+                        // too little to miss the surface it is coming down to.
+                        if (i &+ pictureTurn) & 3 == 0 && pictureDepth && y < pictureTop { return i }
+                        guard settling else { continue }
+                        if y <= groundHigh || lent { return i }
+                        for k in spans.indices where y <= spans[k].high && from[i] >= spans[k].low { return i }
+                    }
+                    return nil
+                }
+            }
+        }
+    }
 
-            // Harmonic ratios 2.3 and 1.3 stay continuous across the 20π wrap.
-            flake.phase += flake.swayRate * dt
-            if flake.phase > phaseWrap { flake.phase -= phaseWrap }
-            if flake.tintAmount > 0 { flake.tintAmount = max(0, flake.tintAmount - dt * 1.3) }
-            let previousY = flake.position.y
-            flake.position += motion(of: flake) * dt
+    /// A flake has landed on `layer` by column `i`: only there can it reach any higher than it did.
+    private func raise(_ layer: SnowLayer, around i: Int) {
+        let high = layer.base.y + layer.highest(around: i)
+        if layer === ground {
+            groundHigh = max(groundHigh, high)
+        } else if let k = ledgeList.firstIndex(where: { $0 === layer }) {
+            ledgeSpans[k].high = max(ledgeSpans[k].high, high)
+        }
+    }
 
+    private func advanceFlakes(dt: Float) {
+        if pictureTop > 0 { coverPicture() }
+        driftFlakes(dt: dt)
+        var end = flakes.count
+        while let i = flakeToLook(before: end) {
+            end = i
+            let flake = flakes[i]
+            let previousY = flakesFrom[i]
             if flake.blown != 0 && crossed(flake.position) {
                 strays.append(StraySnow(piece: .flake(flake)))
                 removeFlake(i)
-                i -= 1
                 continue
             }
             if flake.blown != 0 && (flake.position.x < -30 || flake.position.x > width + 30) {
                 removeFlake(i)
-                i -= 1
                 continue
-            }
-            if flake.position.x < -30 {
-                flake.position.x += width + 60
-            } else if flake.position.x > width + 30 {
-                flake.position.x -= width + 60
             }
 
             if flake.settles && accumulates && flake.blown == 0 && flake.kind == .snow, let tree,
                let perch = tree.catcher(x: flake.position.x, from: previousY, to: flake.position.y, chance: 0.75) {
                 tree.add(flake.size * flake.size * deposition * flake.mass, to: perch.index, along: perch.along, falling: flake.velocity)
                 recycle(i)
-                i -= 1
                 continue
             }
-            // Each flake in the picture is looked at one step in four: it falls a few points meanwhile, far too
-            // little to miss the surface it is coming down to.
             if (i &+ pictureTurn) & 3 == 0 && flake.settles && pictureDepth && flake.blown == 0 && flake.kind == .snow && fallsInPicture(flake) {
                 recycle(i)
-                i -= 1
                 continue
             }
             if flake.settles && (accumulates || flake.rain) && flake.blown == 0 {
@@ -2557,7 +2621,6 @@ final class SnowSimulation {
                 if !flake.rain && flake.leaf == 0,
                    landsOnBorrowed(below: hit, x: flake.position.x, from: previousY, to: flake.position.y, area: flake.size * flake.size * deposition * flake.mass) {
                     recycle(i)
-                    i -= 1
                     continue
                 }
                 if let hit {
@@ -2570,15 +2633,14 @@ final class SnowSimulation {
                             }
                         }
                         recycle(i)
-                        i -= 1
                         continue
                     }
-                    raise(hit.layer)
                     if snowfallHeld && flake.mass < 1 && hit.layer === ground {
                         snowfallHeld = false
                         snowfallReleased()
                     }
                     if flake.leaf > 0 {
+                        raise(hit.layer)
                         let petal = flake.kind == .blossom
                         let bulk = hit.layer.fill(hit.index) > 0 ? flake.size * leafBulk : 0
                         lay(size: flake.size, seed: flake.leaf, petal: petal, area: bulk, at: flake.position.x, on: hit.layer,
@@ -2587,21 +2649,16 @@ final class SnowSimulation {
                             drift: flake.velocity.x)
                     } else {
                         hit.layer.deposit(flake.size * flake.size * deposition * flake.mass * hit.layer.fill(hit.index), at: flake.position.x, wide: true)
+                        raise(hit.layer, around: hit.index)
                     }
                     heightsChanged = true
                     recycle(i)
-                    i -= 1
                     continue
                 }
             }
             if flake.position.y < -flake.size * 2 {
                 recycle(i)
-                i -= 1
-                continue
             }
-
-            flakes[i] = flake
-            i -= 1
         }
     }
 
@@ -3379,7 +3436,11 @@ final class SnowSimulation {
 
     private func kindCounts() -> [Int] {
         var counts = [Int](repeating: 0, count: Mode.allCases.count)
-        for flake in flakes { counts[flake.kind.rawValue] += 1 }
+        flakes.withUnsafeBufferPointer { flakes in
+            counts.withUnsafeMutableBufferPointer { counts in
+                for i in flakes.indices { counts[flakes[i].kind.rawValue] += 1 }
+            }
+        }
         return counts
     }
 
@@ -3618,7 +3679,13 @@ final class SnowSimulation {
 
         // What lies ahead on the same window joins it; its own trail is behind it.
         var hanging: GlassDrop?
-        for j in glassDrops.indices where j != index && glassDrops[j].layer === drop.layer && glassDrops[j].radius > 0 {
+        for j in glassDrops.indices {
+            // Nearly all of them are far off: that is told first, by a box a little wider than any two can touch across.
+            let apart = glassDrops.withUnsafeBufferPointer { drops in
+                let offset = drops[j].offset - drop.offset, reach = drop.radius + drops[j].radius
+                return abs(offset.x) > reach || abs(offset.y) > reach
+            }
+            guard !apart, j != index, glassDrops[j].layer === drop.layer, glassDrops[j].radius > 0 else { continue }
             let offset = glassDrops[j].offset - drop.offset
             guard simd_dot(offset, heading) > -drop.radius * 0.2, simd_length(offset) < (drop.radius + glassDrops[j].radius) * 0.9 else { continue }
             let other = glassDrops[j]
@@ -3669,7 +3736,13 @@ final class SnowSimulation {
             let u = random.next()
             let radius = 0.3 + 0.5 * u * u
             let offset = SIMD2(along, -corner(of: ledge, at: along) - below - radius * glassScale)
-            if let j = ledge.spray.firstIndex(where: { simd_distance($0.offset, offset) < ($0.radius + radius) * glassScale }) {
+            let near = ledge.spray.withUnsafeBufferPointer { spray in
+                spray.firstIndex { droplet in
+                    let apart = abs(droplet.offset - offset), reach = (droplet.radius + radius) * glassScale
+                    return apart.x < reach && apart.y < reach && simd_distance(droplet.offset, offset) < reach
+                }
+            }
+            if let j = near {
                 let area = ledge.spray[j].radius * ledge.spray[j].radius, added = radius * radius
                 ledge.spray[j].offset = (ledge.spray[j].offset * area + offset * added) / (area + added)
                 ledge.spray[j].radius = min((area + added).squareRoot(), largestSpray)
@@ -3691,6 +3764,13 @@ final class SnowSimulation {
         guard -drop.offset.y - reach < sprayDeepest + 2, !layer.spray.isEmpty else { return }
         let path = drop.offset - from
         let length = max(simd_length_squared(path), 0.0001)
+        // Most steps it meets none: a look over the box round its way tells, without going into each.
+        let margin = reach + largestSpray * glassScale * 0.5 + 0.1
+        let low = simd_min(from, drop.offset) - margin, high = simd_max(from, drop.offset) + margin
+        let meets = layer.spray.withUnsafeBufferPointer { spray in
+            spray.contains { $0.offset.x > low.x && $0.offset.x < high.x && $0.offset.y > low.y && $0.offset.y < high.y }
+        }
+        guard meets else { return }
         let start = drop.radius * drop.radius
         var area = start
         var turn: Float = 0
