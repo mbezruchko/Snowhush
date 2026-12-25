@@ -30,11 +30,14 @@ final class FireworksLayer {
     func draw(_ fireworks: Fireworks?, size: CGSize, relief: MTLTexture?, time: Float) {
         let sparks = !(fireworks?.isEmpty ?? true)
         guard sparks || shown else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
         let wanted = sparks ? size : CGSize(width: 1, height: 1)
-        if layer.drawableSize != wanted { layer.drawableSize = wanted }
+        // Only a new size takes a transaction: a commit is slow, and the frames are shown without one.
+        if layer.drawableSize != wanted {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.drawableSize = wanted
+            CATransaction.commit()
+        }
         guard let drawable = drawables.nextDrawable(), let commandBuffer = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture

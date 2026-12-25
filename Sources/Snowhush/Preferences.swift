@@ -160,9 +160,15 @@ enum Preferences {
     /// Deep Interaction: the snow falls into the wallpaper's depth, behind what is nearer in it, and what lives in the
     /// wallpaper walks its ground.
     static var depth: Bool {
-        get { defaults.bool(forKey: depthKey) }
-        set { defaults.set(newValue, forKey: depthKey) }
+        get { depthKept }
+        set {
+            depthKept = newValue
+            defaults.set(newValue, forKey: depthKey)
+        }
     }
+
+    /// Asked for every frame, and the defaults are slow to ask.
+    private static var depthKept = defaults.bool(forKey: depthKey)
 
     /// Halloween turned on from the menu, for every day.
     static var halloween: Bool {

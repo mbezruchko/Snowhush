@@ -159,6 +159,8 @@ final class SnowballFight {
             figures[id] = figure
             attach(figure)
         }
+        // The bot alone, as most of the time, with nothing new to say over him: nothing to commit.
+        if room.me == nil && figures.keys.allSatisfy({ $0 == Self.botID }) && boardStands { return }
         // Each friend's snowman as the round has him: what is left of him beside his name, gone once he is out.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -237,8 +239,20 @@ final class SnowballFight {
 
     /// Snowballs this player has thrown, kept to tell how to throw until he has a few times.
     private static var throwsMade: Int {
-        get { UserDefaults.standard.integer(forKey: "fightThrows") }
-        set { UserDefaults.standard.set(newValue, forKey: "fightThrows") }
+        get { throwsKept }
+        set {
+            throwsKept = newValue
+            UserDefaults.standard.set(newValue, forKey: "fightThrows")
+        }
+    }
+
+    /// Asked for every frame, and the defaults are slow to ask.
+    private static var throwsKept = UserDefaults.standard.integer(forKey: "fightThrows")
+
+    /// Whether the board with no round on already shows what it should: how to throw, or nothing once that is known.
+    private var boardStands: Bool {
+        guard main, window != nil, Self.throwsMade < 3 else { return boardShown == "" }
+        return board.superlayer != nil && boardShown == "||" + tr("fight.hint")
     }
 
     /// The round at the top of the desktop: who won it, or this player's hearts or that he is out, and everyone's wins;
