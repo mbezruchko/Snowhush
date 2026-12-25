@@ -3679,13 +3679,10 @@ final class SnowSimulation {
 
         // What lies ahead on the same window joins it; its own trail is behind it.
         var hanging: GlassDrop?
-        for j in glassDrops.indices {
-            // Nearly all of them are far off: that is told first, by a box a little wider than any two can touch across.
-            let apart = glassDrops.withUnsafeBufferPointer { drops in
-                let offset = drops[j].offset - drop.offset, reach = drop.radius + drops[j].radius
-                return abs(offset.x) > reach || abs(offset.y) > reach
-            }
-            guard !apart, j != index, glassDrops[j].layer === drop.layer, glassDrops[j].radius > 0 else { continue }
+        var next = 0
+        while let j = dropNear(drop, from: next) {
+            next = j + 1
+            guard j != index, glassDrops[j].layer === drop.layer, glassDrops[j].radius > 0 else { continue }
             let offset = glassDrops[j].offset - drop.offset
             guard simd_dot(offset, heading) > -drop.radius * 0.2, simd_length(offset) < (drop.radius + glassDrops[j].radius) * 0.9 else { continue }
             let other = glassDrops[j]
@@ -3721,6 +3718,22 @@ final class SnowSimulation {
         }
     }
 
+    /// The first drop from `start` on that `drop` may touch, on whatever window. Nearly all of them are far off: a box a
+    /// little wider than any two can touch across tells.
+    private func dropNear(_ drop: GlassDrop, from start: Int) -> Int? {
+        let middle = drop.offset, radius = drop.radius
+        return glassDrops.withUnsafeBufferPointer { drops in
+            var j = start
+            while j < drops.count {
+                let other = drops.baseAddress! + j
+                let reach = radius + other.pointee.radius
+                if abs(other.pointee.offset.x - middle.x) <= reach && abs(other.pointee.offset.y - middle.y) <= reach { return j }
+                j += 1
+            }
+            return nil
+        }
+    }
+
     /// Rain bursting on a window's top edge spatters its face with spray: most right under the edge, less and less
     /// further down. A droplet landing on one already there runs together with it; on a window with all the spray it
     /// holds, it takes the place of another.
@@ -3736,11 +3749,15 @@ final class SnowSimulation {
             let u = random.next()
             let radius = 0.3 + 0.5 * u * u
             let offset = SIMD2(along, -corner(of: ledge, at: along) - below - radius * glassScale)
-            let near = ledge.spray.withUnsafeBufferPointer { spray in
-                spray.firstIndex { droplet in
-                    let apart = abs(droplet.offset - offset), reach = (droplet.radius + radius) * glassScale
-                    return apart.x < reach && apart.y < reach && simd_distance(droplet.offset, offset) < reach
+            let near = ledge.spray.withUnsafeBufferPointer { spray -> Int? in
+                var j = 0
+                while j < spray.count {
+                    let droplet = spray.baseAddress! + j
+                    let reach = (droplet.pointee.radius + radius) * glassScale
+                    if abs(droplet.pointee.offset.x - offset.x) < reach, simd_distance(droplet.pointee.offset, offset) < reach { return j }
+                    j += 1
                 }
+                return nil
             }
             if let j = near {
                 let area = ledge.spray[j].radius * ledge.spray[j].radius, added = radius * radius
@@ -3767,8 +3784,14 @@ final class SnowSimulation {
         // Most steps it meets none: a look over the box round its way tells, without going into each.
         let margin = reach + largestSpray * glassScale * 0.5 + 0.1
         let low = simd_min(from, drop.offset) - margin, high = simd_max(from, drop.offset) + margin
-        let meets = layer.spray.withUnsafeBufferPointer { spray in
-            spray.contains { $0.offset.x > low.x && $0.offset.x < high.x && $0.offset.y > low.y && $0.offset.y < high.y }
+        let meets = layer.spray.withUnsafeBufferPointer { spray -> Bool in
+            var j = 0
+            while j < spray.count {
+                let at = (spray.baseAddress! + j).pointee.offset
+                if at.x > low.x, at.x < high.x, at.y > low.y, at.y < high.y { return true }
+                j += 1
+            }
+            return false
         }
         guard meets else { return }
         let start = drop.radius * drop.radius
