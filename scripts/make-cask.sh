@@ -19,7 +19,7 @@ cask "snowhush" do
   end
 
   auto_updates true
-  depends_on macos: :sonoma
+  depends_on macos: :monterey
 
   app "Snowhush.app"
 
@@ -29,6 +29,7 @@ cask "snowhush" do
     "~/Library/Caches/com.mbezruchko.Snowhush",
     "~/Library/HTTPStorages/com.mbezruchko.Snowhush",
     "~/Library/HTTPStorages/com.mbezruchko.Snowhush.binarycookies",
+    "~/Library/LaunchAgents/com.mbezruchko.Snowhush.plist",
     "~/Library/Preferences/com.mbezruchko.Snowhush.plist",
     "~/Library/WebKit/com.mbezruchko.Snowhush",
   ]

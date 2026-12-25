@@ -256,6 +256,11 @@ enum Wallpaper {
     static func scene(in picture: Picture, columnWidth: Float, model: URL? = Bundle.main.url(forResource: modelName, withExtension: "mlmodelc")) -> WallpaperScene? {
         let file = cacheFile(for: picture, columnWidth: columnWidth)
         if let kept = remembered(picture, columnWidth: columnWidth) { return kept }
+        guard Surfaces.offered.contains(.wallpaper) else {
+            let found = render(picture).map(flatScene)
+            if let file, let found { keep(found, in: file) }
+            return found
+        }
         guard let model, let shown = render(picture), let network = Network(url: model), let depths = depths(of: shown, network: network) else { return nil }
         let cell = 2
         let lightness = lightness(of: shown, cell: cell)
@@ -279,21 +284,40 @@ enum Wallpaper {
                                                      ridges: ridges, columnWidth: columnWidth)),
                                      near: Data(depth.values.map { UInt8(min(max($0, 0), 1) * 255) }))
         let found = WallpaperScene(ridges: ridges, light: light, terrain: terrain(of: depth), relief: relief)
-        if let file, let data = try? JSONEncoder().encode(found) {
-            let folder = file.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? data.write(to: file, options: .atomic)
-            forgetOld(in: folder)
-        }
+        if let file { keep(found, in: file) }
         return found
+    }
+
+    /// The picture's light alone, all of it as far off as the sky, where there is no telling how near anything in it is:
+    /// no snow lies in it and nothing hides behind it, but it lights the flakes, and snowmen walk the bottom of the
+    /// screen as in any wallpaper with no ground.
+    static func flatScene(of shown: Shown) -> WallpaperScene {
+        let cell = 2
+        let depth = Grid(width: shown.width / cell, height: shown.height / cell) { _, _ in 0 }
+        let far = haze(of: shown, depth: depth)
+        var light = light(of: shown, sky: far, skylight: skylight(of: shown, depth: depth))
+        light.haze = far
+        let none = Data(count: depth.width * depth.height)
+        let relief = WallpaperRelief(width: depth.width, height: depth.height, cell: cell, lightness: none, tops: none, hold: none, near: none)
+        return WallpaperScene(ridges: [], light: light, terrain: terrain(of: depth), relief: relief)
+    }
+
+    private static func keep(_ scene: WallpaperScene, in file: URL) {
+        guard let data = try? JSONEncoder().encode(scene) else { return }
+        let folder = file.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+        forgetOld(in: folder)
     }
 
     static let modelName = "DepthAnythingV2SmallF16P6"
 
     private static func cacheFile(for picture: Picture, columnWidth: Float) -> URL? {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        // A flat scene isn't taken for the real one once the Mac is updated.
+        let version = Surfaces.offered.contains(.wallpaper) ? "\(version)" : "\(version) flat"
         let key = [picture.url.path, "\(picture.size)", "\(picture.placement)", "\(picture.modified.timeIntervalSince1970)", "\(picture.bytes)",
-                   "\(columnWidth)", "\(version)"].joined(separator: "|")
+                   "\(columnWidth)", version].joined(separator: "|")
         let name = SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         return caches.appendingPathComponent("com.mbezruchko.Snowhush/Wallpaper/\(name).json")
     }
