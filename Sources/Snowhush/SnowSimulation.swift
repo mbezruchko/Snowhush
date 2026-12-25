@@ -586,7 +586,7 @@ final class SnowSimulation {
     private var lying: [LyingLeaf] = []
     private var shownMark = 0
     /// Rain crosses the screen in a second or so, where a flake takes half a minute: far fewer are in sight at once.
-    private let rainShare: Float = 0.12
+    private let rainShare: Float = 0.18
     private let rainGravity: Float = 900
     private let maxSplashes = 1500
     private var splashes: [Splash] = []
@@ -699,7 +699,8 @@ final class SnowSimulation {
     private var spaceChangedAt: Double = -10
     private var scatteredUntil: Double = -10
     /// A gust clearing the snow: its front sweeps across from the windward side, lifting the drifts behind it.
-    private var gust: (start: Double, direction: Float, calm: Bool)?
+    private var gust: (start: Double, direction: Float, calm: Bool, sweep: Float)?
+    private var autoClearRequested = false
     private var slideWind: Float = 0
     /// What `spareLeaves` found since the step began, less the leaves shown since.
     private var leafBudget: Float?
@@ -802,7 +803,14 @@ final class SnowSimulation {
     }
 
     var pileTop: Float { ground.top }
+    var isClearing: Bool { gust != nil }
     var hasSnow: Bool { !lying.isEmpty || layers.contains { $0.top > 0.5 } }
+
+    func takeAutoClearRequested() -> Bool {
+        defer { autoClearRequested = false }
+        return autoClearRequested
+    }
+
     /// Nothing falls, lies, waits for its window or haunts, and nothing will until the snow is stirred.
     var isEmpty: Bool {
         intensity <= 0 && !halloween && tree == nil && flakes.isEmpty && grains.isEmpty && motes.isEmpty && powder.isEmpty && ghosts.isEmpty
@@ -876,6 +884,14 @@ final class SnowSimulation {
         for layer in layers {
             layer.refreshTop()
             layer.previousBaseY = layer.base.y
+        }
+        if gust == nil,
+           groundSettles,
+           modes != [.rain],
+           ground.top >= height * 0.5,
+           !autoClearRequested
+        {
+            autoClearRequested = true
         }
         // Only a cursor that actually displaces snow needs the full rate; one passing near it or resting in it changes nothing.
         let pushed = clock - lastWindowMotion < 0.6 || clock - lastCursorPush < 0.3 || gust != nil || !(fireworks?.isEmpty ?? true) || !snowballs.isEmpty || clock - hitAt < 0.6
@@ -3463,7 +3479,7 @@ final class SnowSimulation {
             fallSpeed: fallSpeed,
             size: 0.8 + depth * 0.9,
             depth: depth,
-            alpha: 0.12 + depth * 0.22,
+            alpha: 0.2 + depth * 0.3,
             soft: 0.6,
             phase: 0,
             swayRate: 0,
@@ -4029,8 +4045,8 @@ final class SnowSimulation {
 
     /// Clears all the snow: a gust in `direction` lifts it off the ground and the windows and blows it off the screen,
     /// or, `calm`, it melts away where it lies.
-    func blowAway(direction: Float, calm: Bool) {
-        gust = (clock, direction < 0 ? -1 : 1, calm)
+    func blowAway(direction: Float, calm: Bool, sweep: Float? = nil) {
+        gust = (clock, direction < 0 ? -1 : 1, calm, max(sweep ?? gustSweep, 0.01))
         tree?.clearSnow { area, position, _, spread in
             if !calm { release(area, at: position + SIMD2(0, -3), velocity: SIMD2(direction < 0 ? -500 : 500, 60), spread: spread, scatter: 0.4) }
         }
@@ -4075,11 +4091,11 @@ final class SnowSimulation {
             return
         }
         let margin: Float = 40
-        let front = gustFront(age: age, direction: gust.direction, margin: margin)
+        let front = gustFront(age: age, direction: gust.direction, margin: margin, sweep: gust.sweep)
         // Whatever the front has long passed is gone by now, however deep it was.
-        let finish = age > gustSweep + (gust.calm ? 0.6 : 0.8)
+        let finish = age > gust.sweep + (gust.calm ? 0.6 : 0.8)
         if !gust.calm {
-            let trailing = gustFront(age: age - gustLag, direction: gust.direction, margin: margin)
+            let trailing = gustFront(age: age - gustLag, direction: gust.direction, margin: margin, sweep: gust.sweep)
             for i in flakes.indices where flakes[i].blown == 0 {
                 // Each flake is caught a little further behind, so the snowfall doesn't go as one straight line.
                 let stagger = flakes[i].phase / phaseWrap * 240
@@ -4195,8 +4211,8 @@ final class SnowSimulation {
 
     /// Where the gust's front is `age` seconds in, coming in from `margin` past the windward edge.
     /// It hits at full speed and eases off as it crosses.
-    private func gustFront(age: Float, direction: Float, margin: Float) -> Float {
-        let t = min(max(age / gustSweep, 0), 1)
+    private func gustFront(age: Float, direction: Float, margin: Float, sweep: Float) -> Float {
+        let t = min(max(age / sweep, 0), 1)
         let travel = (width + 2 * margin) * (1 - (1 - t) * (1 - t))
         return direction > 0 ? -margin + travel : width + margin - travel
     }

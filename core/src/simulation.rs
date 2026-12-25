@@ -79,8 +79,10 @@ const DUST_AT_ONCE: usize = 40;
 /// Pieces of dust for each square point of snow thrown up.
 const DUST_SHARE: f32 = 0.22;
 const GUST_SWEEP: f32 = 0.6;
-const GUST_LENGTH: f32 = 2.2;
+const CLEAR_SWEEP: f32 = 2.6;
+const GUST_TAIL: f32 = 1.6;
 const GUST_WIND: f32 = 1000.0;
+const AUTO_CLEAR_HEIGHT: f32 = 0.5;
 /// The menu's wind at full strength blows across this fast.
 const WIND_MAX: f32 = 150.0;
 /// The snowfall is caught this long after the drifts, so it trails behind their powder.
@@ -105,7 +107,7 @@ const MAX_LYING: usize = 1500;
 /// The top of a heap is the lying leaves themselves: the pile shader draws the mass under them only this far down.
 const LEAF_COVER: f32 = 2.5;
 /// Rain crosses the screen in a second or so, where a flake takes half a minute: far fewer are in sight at once.
-const RAIN_SHARE: f32 = 0.12;
+const RAIN_SHARE: f32 = 0.18;
 
 /// What falls: snow, leaves heaping up where snow would, rain bursting on the windows and running down the glass, or
 /// cherry blossom petals, which fall and heap up as leaves do.
@@ -461,6 +463,7 @@ impl Random {
 struct Gust {
     start: f64,
     direction: f32,
+    sweep: f32,
     /// Melts the snow in place instead, for Reduce Motion.
     calm: bool,
 }
@@ -580,6 +583,8 @@ pub struct SnowSimulation {
     pub picture_depth: bool,
     /// A gust has cleared the snow since this was last asked, the picture's too.
     picture_cleared: bool,
+    /// The ground drift reached the automatic clearing threshold since this was last asked.
+    auto_clear_requested: bool,
     /// Snowballs thrown into the wallpaper's picture, and whether a snowman in it keeps the snow going.
     fight: fight::Fight,
 }
@@ -638,6 +643,7 @@ impl SnowSimulation {
             picture_frost: true,
             picture_depth: true,
             picture_cleared: false,
+            auto_clear_requested: false,
             fight: fight::Fight::default(),
             air: Air {
                 flakes: Vec::new(),
@@ -710,6 +716,19 @@ impl SnowSimulation {
     /// Whether the held snowfall started by itself since the last call.
     pub fn take_snowfall_released(&mut self) -> bool {
         std::mem::take(&mut self.snowfall_released)
+    }
+
+    /// Whether the ground drift reached half the display height since this was last checked.
+    pub fn take_auto_clear_requested(&mut self) -> bool {
+        std::mem::take(&mut self.auto_clear_requested)
+    }
+
+    #[cfg(test)]
+    pub fn set_ground_height_for_test(&mut self, height: f32) {
+        for column in &mut self.layers[0].heights {
+            *column = height;
+        }
+        self.layers[0].refresh_top();
     }
 
     /// Scales the snowfall; flakes come and go through the usual cycle, so a change shows gradually.
@@ -969,6 +988,14 @@ impl SnowSimulation {
         for layer in &mut self.layers {
             layer.refresh_top();
             layer.previous_base_y = layer.base().y;
+        }
+        if self.air.gust.is_none()
+            && self.ground_settles
+            && self.air.modes.as_slice() != [Mode::Rain]
+            && self.layers[0].top >= self.height * AUTO_CLEAR_HEIGHT
+            && !self.auto_clear_requested
+        {
+            self.auto_clear_requested = true;
         }
         let air = &self.air;
         // Only a cursor that actually displaces snow needs the full rate; one passing near it or resting in it changes nothing.
@@ -1818,8 +1845,20 @@ impl SnowSimulation {
     /// Clears all the snow: a gust in `direction` lifts it off the ground and the windows and blows it off the screen,
     /// or, `calm`, it melts away where it lies.
     pub fn blow_away(&mut self, direction: f32, calm: bool) {
+        self.blow_away_with_sweep(direction, calm, GUST_SWEEP);
+    }
+
+    /// Clears heaps more slowly, and does nothing in rain, which has no snow to clear.
+    pub fn clear_snow(&mut self, direction: f32, calm: bool) {
+        if self.air.modes.as_slice() == [Mode::Rain] {
+            return;
+        }
+        self.blow_away_with_sweep(direction, calm, CLEAR_SWEEP);
+    }
+
+    fn blow_away_with_sweep(&mut self, direction: f32, calm: bool, sweep: f32) {
         let direction = if direction < 0.0 { -1.0 } else { 1.0 };
-        self.air.gust = Some(Gust { start: self.air.clock, direction, calm });
+        self.air.gust = Some(Gust { start: self.air.clock, direction, sweep, calm });
         if let Some(tree) = &mut self.tree {
             let mut shed = Vec::new();
             tree.clear_snow(&mut shed);
@@ -1844,17 +1883,17 @@ impl SnowSimulation {
     fn blow(&mut self, dt: f32) {
         let Some(gust) = self.air.gust else { return };
         let age = (self.air.clock - gust.start) as f32;
-        if age >= GUST_LENGTH && !self.air.flakes.iter().any(|flake| flake.blown != 0.0) {
+        if age >= gust.sweep + GUST_TAIL && !self.air.flakes.iter().any(|flake| flake.blown != 0.0) {
             self.air.gust = None;
             return;
         }
         let margin = 40.0;
-        let front = gust_front(self.width, age, gust.direction, margin);
+        let front = gust_front(self.width, age, gust.direction, margin, gust.sweep);
         // Whatever the front has long passed is gone by now, however deep it was.
-        let finish = age > GUST_SWEEP + if gust.calm { 0.6 } else { 0.8 };
+        let finish = age > gust.sweep + if gust.calm { 0.6 } else { 0.8 };
         self.sweep_haunting(front, gust.direction, gust.calm, finish);
         if !gust.calm {
-            let trailing = gust_front(self.width, age - GUST_LAG, gust.direction, margin);
+            let trailing = gust_front(self.width, age - GUST_LAG, gust.direction, margin, gust.sweep);
             for flake in self.air.flakes.iter_mut().filter(|flake| flake.blown == 0.0) {
                 // Each flake is caught a little further behind, so the snowfall doesn't go as one straight line.
                 let stagger = flake.phase / PHASE_WRAP * 240.0;
@@ -3125,7 +3164,7 @@ impl Air {
             fall_speed,
             size: 0.8 + depth * 0.9,
             depth,
-            alpha: 0.12 + depth * 0.22,
+            alpha: 0.2 + depth * 0.3,
             soft: 0.6,
             phase: 0.0,
             sway_rate: 0.0,
@@ -3216,7 +3255,7 @@ impl Air {
     fn gust_speed(&self) -> f32 {
         let Some(gust) = self.gust.filter(|gust| !gust.calm) else { return 0.0 };
         let age = (self.clock - gust.start) as f32;
-        gust.direction * GUST_WIND * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.9, GUST_LENGTH, age))
+        gust.direction * GUST_WIND * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.9, gust.sweep + GUST_TAIL, age))
     }
 
     fn blowing(&self) -> bool {
@@ -3419,8 +3458,8 @@ fn wrapped(angle: f32) -> f32 {
 
 /// Where the gust's front is `age` seconds in, coming in from `margin` past the windward edge of a display `width` wide.
 /// It hits at full speed and eases off as it crosses.
-fn gust_front(width: f32, age: f32, direction: f32, margin: f32) -> f32 {
-    let t = (age / GUST_SWEEP).clamp(0.0, 1.0);
+fn gust_front(width: f32, age: f32, direction: f32, margin: f32, sweep: f32) -> f32 {
+    let t = (age / sweep).clamp(0.0, 1.0);
     let travel = (width + 2.0 * margin) * (1.0 - (1.0 - t) * (1.0 - t));
     if direction > 0.0 { -margin + travel } else { width + margin - travel }
 }

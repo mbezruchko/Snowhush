@@ -76,6 +76,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var sceneLight: (CFTimeInterval) -> (light: SIMD3<Float>, shadowTint: SIMD4<Float>, rim: SIMD4<Float>, lantern: Float) = { _ in (SIMD3(repeating: 1), .zero, .zero, 0) }
     private var ambient: (light: SIMD3<Float>, shadowTint: SIMD4<Float>, rim: SIMD4<Float>, lantern: Float) = (SIMD3(repeating: 1), .zero, .zero, 0)
     private var lanternAt = SIMD2<Float>(-10_000, -10_000)
+    var capacityReached: (() -> Void)?
 
     private let simulation: SnowSimulation
     private let device: MTLDevice
@@ -255,6 +256,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         simulation.fireworksPerMinute = simulation.tree != nil ? NewYear.fireworksPerMinute() : 0
         let cursor = cursorLocation()
         let changed = simulation.step(dt: dt, cursor: cursor)
+        if simulation.takeAutoClearRequested() {
+            capacityReached?()
+        }
         stepped()
         // The frame shown last stays up, as it would anyway with nothing to draw, without ticking over in vain.
         if !changed && simulation.isEmpty {
