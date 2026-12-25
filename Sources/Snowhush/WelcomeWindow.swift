@@ -35,7 +35,11 @@ final class WelcomeController: NSObject {
         window.center()
         self.window = window
 
-        NSApp.activate()
+        if #available(macOS 14, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -251,7 +255,7 @@ private final class WelcomeView: NSView {
         let title = NSTextField(labelWithAttributedString: NSAttributedString(
             string: "IT'S SNOWING\nON YOUR DESKTOP.",
             attributes: [
-                .font: NSFont.systemFont(ofSize: 34, weight: .light, width: .condensed),
+                .font: Self.headline,
                 .foregroundColor: ink,
                 .kern: 0.6,
                 .paragraphStyle: Self.paragraph(lineHeight: 0.95),
@@ -295,6 +299,12 @@ private final class WelcomeView: NSView {
         NSColor(white: 1, alpha: 0.08).setStroke()
         shape.lineWidth = 1
         shape.stroke()
+    }
+
+    /// Before macOS 13 the system's font has no condensed cut: the regular one, a little smaller.
+    private static var headline: NSFont {
+        if #available(macOS 13, *) { return .systemFont(ofSize: 34, weight: .light, width: .condensed) }
+        return .systemFont(ofSize: 30, weight: .light)
     }
 
     private static func paragraph(lineHeight: CGFloat) -> NSParagraphStyle {
