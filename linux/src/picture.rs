@@ -6,7 +6,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use smithay_client_toolkit::compositor::{CompositorState, Region};
+use smithay_client_toolkit::compositor::{CompositorState, FrameCallbackData, Region};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerSurface};
 use wayland_client::QueueHandle;
@@ -29,6 +29,8 @@ use crate::windows::Area;
 /// The least time between two drawings of the snow: drawn closer than that, it would cost frames for changes too small
 /// to see.
 const REDRAW: Duration = Duration::from_millis(150);
+/// How long a drawing may go unshown before another is tried all the same.
+const STALLED: Duration = Duration::from_secs(1);
 
 pub struct PictureSnow {
     name: String,
@@ -50,6 +52,11 @@ pub struct PictureSnow {
     drawn_at: Instant,
     /// Something shows on the surface.
     showing: bool,
+    /// The snowmen or the words have changed since they were last drawn.
+    stale: bool,
+    /// When the drawing now waiting for the compositor to show it was made. The next one waits for that: drawn as fast
+    /// as the loop wakes, which each of them makes it do, they would take all the graphics card has.
+    shown_pending: Option<Instant>,
     /// The snowball fight in the picture, while there is one; and where the overlay's simulation starts on the display.
     fight: Option<Fight>,
     offset: V2,
@@ -63,6 +70,8 @@ pub struct PictureSnow {
     taking: Vec<[i32; 4]>,
     /// What the words over the picture said when last shown.
     said: Vec<String>,
+    /// Times something was shown on the surface since the log was last told.
+    shows: u32,
 }
 
 impl PictureSnow {
@@ -94,6 +103,8 @@ impl PictureSnow {
             drawn_version: None,
             drawn_at: Instant::now(),
             showing: false,
+            stale: false,
+            shown_pending: None,
             fight: None,
             offset: V2::ZERO,
             visible: true,
@@ -101,6 +112,7 @@ impl PictureSnow {
             taking: Vec::new(),
             practiced: Instant::now(),
             said: Vec::new(),
+            shows: 0,
         }
     }
 
@@ -132,7 +144,14 @@ impl PictureSnow {
         if let Some(surface) = &self.surface {
             let _ = gpu.clear(surface);
             self.showing = false;
+            self.stale = true;
+            self.shown_pending = None;
         }
+    }
+
+    /// The compositor showed the last drawing.
+    pub fn shown(&mut self) {
+        self.shown_pending = None;
     }
 
     /// The display shows `wallpaper` now: one it didn't before is read, and the old one's snow goes at once.
@@ -182,7 +201,7 @@ impl PictureSnow {
     pub fn tick(
         &mut self,
         gpu: &mut Gpu,
-        compositor: &CompositorState,
+        (compositor, qh): (&CompositorState, &QueueHandle<App>),
         simulation: &mut SnowSimulation,
         bounds: &Area,
         area: &Area,
@@ -227,31 +246,40 @@ impl PictureSnow {
         let snowmen = self.fight.as_ref().map(|fight| fight.drawings(room)).unwrap_or_default();
         let words = if self.fight.is_some() { writing::shown(&snowmen, room, hint, main, view) } else { Vec::new() };
         let said: Vec<String> = words.iter().map(|shown| shown.writing.key.clone()).collect();
-        let changed = said != self.said;
+        self.stale |= moved || said != self.said;
         self.said = said;
         let cleared = simulation.take_picture_cleared();
         let (level, veil) = (simulation.picture_level(), simulation.picture_veil());
         let snow = frost && !cleared && (level > 0.0 || veil > 0.0 || simulation.has_picture_dabs());
         let (Some(surface), Some(painting)) = (&self.surface, &mut self.painting) else { return };
+        let ready = self.shown_pending.is_none_or(|pending| now - pending >= STALLED);
+        let wl_surface = self.layer.wl_surface();
+        let mut drawn = None;
         if !snow {
             gpu.uncache(painting);
-            self.drawn_version = None;
+            // The snow drawn last goes, though the snowmen over it stand still.
+            self.stale |= self.drawn_version.take().is_some();
             if snowmen.is_empty() && words.is_empty() {
                 if self.showing {
                     let _ = gpu.clear(surface);
                     self.showing = false;
                 }
-            } else if moved || changed || !self.showing {
+            } else if ready && (self.stale || !self.showing) {
+                wl_surface.frame(qh, FrameCallbackData(wl_surface.clone()));
                 self.showing = gpu.present_picture(surface, painting, view, &snowmen, &words).is_ok();
+                drawn = Some(self.showing);
             }
         } else {
             let version = simulation.picture_version();
-            if self.drawn_version != Some(version) && now - self.drawn_at >= REDRAW {
+            if ready && self.drawn_version != Some(version) && now - self.drawn_at >= REDRAW {
                 let (dabs, specks, dabs_size, dabs_version) = simulation.picture_dabs();
                 let origin = self.given.map_or([0.0; 2], |(_, origin)| origin);
                 let dabs_area = [origin[0], origin[1], dabs_size.0 as f32 * cell, dabs_size.1 as f32 * cell];
                 let lying = Lying { level, veil, dabs, specks, dabs_size, dabs_version, dabs_area };
-                match gpu.draw_picture(surface, painting, &lying, view, &snowmen, &words) {
+                wl_surface.frame(qh, FrameCallbackData(wl_surface.clone()));
+                let result = gpu.draw_picture(surface, painting, &lying, view, &snowmen, &words);
+                drawn = Some(result.is_ok());
+                match result {
                     Ok(()) => {
                         self.showing = true;
                         self.drawn_version = Some(version);
@@ -259,9 +287,16 @@ impl PictureSnow {
                     }
                     Err(error) => log!("{}: wallpaper snow not drawn: {error}", self.name),
                 }
-            } else if moved || changed {
-                let _ = gpu.present_picture(surface, painting, view, &snowmen, &words);
+            } else if ready && self.stale {
+                wl_surface.frame(qh, FrameCallbackData(wl_surface.clone()));
+                drawn = Some(gpu.present_picture(surface, painting, view, &snowmen, &words).is_ok());
             }
+        }
+        if let Some(drawn) = drawn {
+            self.shows += 1;
+            self.stale = !drawn;
+            // Nothing was committed if it failed, so the compositor will not say it showed it.
+            self.shown_pending = drawn.then_some(now);
         }
         self.take_clicks_over(&snowmen, view[1], compositor);
         if let Some(first) = snowmen.first()
@@ -273,6 +308,11 @@ impl PictureSnow {
             let middle = ((left + right) / 2.0, view[1] - (bottom + (top - bottom) * 0.47));
             self.click((middle.0 as f64, middle.1 as f64), simulation, now);
         }
+    }
+
+    /// How many times something was shown on the surface since this was last asked.
+    pub fn take_shows(&mut self) -> u32 {
+        std::mem::take(&mut self.shows)
     }
 
     fn seconds(&self, now: Instant) -> f64 {
