@@ -540,6 +540,7 @@ impl App {
         };
         // Left to wander, the wind blows alike on every display.
         let wandering = self.settings.wind_random.then(wind::wandering_now);
+        let due: Vec<bool> = self.screens.iter().map(|screen| screen.next_due <= now).collect();
         for screen in self.screens.iter_mut().filter(|screen| screen.next_due <= now) {
             screen.simulation.celebration = celebration;
             if let Some(wind) = wandering {
@@ -574,8 +575,10 @@ impl App {
         let (frost, fighting) = (self.settings.wallpaper, self.settings.fights());
         self.play(now);
         let hint = if self.settings.fight_throws < 3 { tr("fight.hint.snowman") } else { "" };
-        for (index, screen) in self.screens.iter_mut().enumerate() {
-            screen.tick_picture(&mut self.gpu, &self.compositor, frost, fighting, &mut self.room, index == 0, hint, now);
+        // At the snow's pace, not each time something wakes the loop: a snowman walking is drawn anew every time.
+        for (index, screen) in self.screens.iter_mut().enumerate().filter(|(index, _)| due[*index]) {
+            screen.tick_picture(&mut self.gpu, (&self.compositor, &self.qh), frost, fighting, &mut self.room, index == 0, hint, now);
+            self.stats.pictures += screen.take_picture_shows();
             for hit in screen.take_hits() {
                 snowhush_net::play::throw(&hit);
             }
@@ -946,13 +949,15 @@ struct Stats {
     since: Instant,
     steps: u32,
     draws: u32,
+    /// Draws of the wallpapers' layers, for the snow lying in them and the snowmen, besides the frames'.
+    pictures: u32,
     busy: Duration,
     sprites: usize,
 }
 
 impl Stats {
     fn new(now: Instant) -> Stats {
-        Stats { since: now, steps: 0, draws: 0, busy: Duration::ZERO, sprites: 0 }
+        Stats { since: now, steps: 0, draws: 0, pictures: 0, busy: Duration::ZERO, sprites: 0 }
     }
 
     fn frame(&mut self, drew: bool, busy: Duration, sprites: usize) {
@@ -969,9 +974,10 @@ impl Stats {
         }
         let busy = self.busy.as_secs_f64();
         log!(
-            "frames: {:.1} steps/s, {:.1} draws/s, {:.0} µs per step, {:.2}% of a core, up to {} sprites",
+            "frames: {:.1} steps/s, {:.1} draws/s, {:.1} wallpaper draws/s, {:.0} µs per step, {:.2}% of a core, up to {} sprites",
             self.steps as f64 / elapsed,
             self.draws as f64 / elapsed,
+            self.pictures as f64 / elapsed,
             busy * 1e6 / self.steps.max(1) as f64,
             busy / elapsed * 100.0,
             self.sprites
@@ -1030,6 +1036,8 @@ impl CompositorHandler for App {
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
         if let Some(screen) = self.screens.iter_mut().find(|screen| screen.owns(surface)) {
             screen.shown();
+        } else if let Some(picture) = self.screens.iter_mut().find_map(|screen| screen.picture.as_mut().filter(|picture| picture.owns(surface))) {
+            picture.shown();
         }
     }
 

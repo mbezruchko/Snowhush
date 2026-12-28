@@ -597,7 +597,7 @@ impl Screen {
     pub fn tick_picture(
         &mut self,
         gpu: &mut Gpu,
-        compositor: &CompositorState,
+        app: (&CompositorState, &QueueHandle<App>),
         frost: bool,
         fighting: bool,
         room: &mut snowhush_core::snowman::room::Room,
@@ -608,7 +608,7 @@ impl Screen {
         let area = self.area();
         if let Some(picture) = &mut self.picture {
             picture.visible = !self.covered;
-            picture.tick(gpu, compositor, &mut self.simulation, &self.bounds, &area, frost && !self.covered, fighting, room, main, hint, now);
+            picture.tick(gpu, app, &mut self.simulation, &self.bounds, &area, frost && !self.covered, fighting, room, main, hint, now);
         }
     }
 
@@ -622,6 +622,11 @@ impl Screen {
     /// The friends this player hit in this display's wallpaper since this was last asked.
     pub fn take_hits(&mut self) -> Vec<String> {
         self.picture.as_mut().map(crate::picture::PictureSnow::take_hits).unwrap_or_default()
+    }
+
+    /// How many times the wallpaper's layer was drawn since this was last asked.
+    pub fn take_picture_shows(&mut self) -> u32 {
+        self.picture.as_mut().map_or(0, PictureSnow::take_shows)
     }
 
     /// A click on the wallpaper's layer, at `point` in its points: a snowball for the snowman there.
