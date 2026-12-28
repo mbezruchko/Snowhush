@@ -81,7 +81,11 @@ final class WindowTracker {
     private var lastQuery: CFTimeInterval = 0
     private var lastChange: CFTimeInterval = -10
     /// When an auto-hidden Dock came out; nil while it is away.
-    private var dockShownAt: CFTimeInterval?
+    private var dockShownAt: CFTimeInterval? {
+        didSet { if dockShownAt == nil { dockFelt = nil } }
+    }
+    /// How high an auto-hidden Dock was felt to reach since it came out, from when on, and whether that was kept.
+    private var dockFelt: (height: CGFloat, since: CFTimeInterval, kept: Bool)?
     /// Whether the Dock showing on this display hides by itself, so it is watched closely for when it starts to.
     private var dockHides = false
     /// Whether the Dock is out on this display and stays out, so it is watched for being turned to hide by itself.
@@ -412,8 +416,8 @@ final class WindowTracker {
         return CGPoint(x: location.x, y: primaryHeight - location.y)
     }
 
-    /// The Dock's shelf while it is out, nil while it is away or leaving. `window` is the Dock's window.
-    private func dockShelf(now: CFTimeInterval, window: CGRect) -> CGRect? {
+    /// The Dock's shelf while it is out, nil while it is away or leaving. `window` is the frame of the Dock's window.
+    private func dockShelf(now: CFTimeInterval, id: CGWindowID, window: CGRect) -> CGRect? {
         dockStays = false
         guard let room = Dock.room(on: screen, window: window) else {
             dockShownAt = nil
@@ -432,6 +436,7 @@ final class WindowTracker {
         // the Dock and as wide as the screen, and starts sliding away the moment the pointer leaves it. Its window
         // stays listed until it has slid out, a quarter of a second later.
         dockHides = true
+        if room.height == 0, let shownAt = dockShownAt { feelDock(now: now, shownAt: shownAt, id: id, room: room) }
         let height = room.height > 0 ? room.height : Dock.height
         let shelf = Dock.shelf(in: CGRect(x: room.minX, y: screen.maxY - height, width: room.width, height: height))
         let pointer = pointer
@@ -445,6 +450,23 @@ final class WindowTracker {
         let progress = min(1, (now - shownAt) / Dock.revealTime)
         let rise = 1 - pow(1 - progress, 3)
         return shelf.offsetBy(dx: 0, dy: (screen.maxY - shelf.minY) * (1 - rise))
+    }
+
+    /// The height reckoned from the icon size misses a Dock that shrank to fit the screen, so each time an auto-hidden
+    /// Dock comes out it is felt for, until it has stood at one height for a moment, and that height is kept.
+    private func feelDock(now: CFTimeInterval, shownAt: CFTimeInterval, id: CGWindowID, room: CGRect) {
+        guard now - shownAt >= Dock.revealTime, now - shownAt < 2, dockFelt?.kept != true else { return }
+        guard let height = Dock.feel(id, from: room.minX, to: room.maxX, bottom: primaryHeight - screen.maxY) else {
+            dockFelt = nil
+            return
+        }
+        if let felt = dockFelt, felt.height == height {
+            guard now - felt.since >= 0.1 else { return }
+            Dock.keep(height)
+            dockFelt?.kept = true
+        } else {
+            dockFelt = (height, now, false)
+        }
     }
 
     /// How much of this display a full-screen app's Space covers, read from the window list alone, without a poll.
@@ -594,7 +616,7 @@ final class WindowTracker {
                 // The Dock's window spans the screen the Dock is on; only its shelf along the bottom catches snow.
                 if !bounds.insetBy(dx: 1, dy: 1).intersects(screen) { continue }
                 dockListed = true
-                guard let dock = dockShelf(now: now, window: bounds) else { continue }
+                guard let dock = dockShelf(now: now, id: id, window: bounds) else { continue }
                 bounds = dock
                 dockOut = true
             }
@@ -650,7 +672,7 @@ final class WindowTracker {
             if layer == 0 && !fading && id != 0 { frames[id] = frame }
             let coverOnly = coverOnlyOwners.contains(owner) && !shelf
             let kind: Surfaces = shelf ? .dock : layer < 0 ? .widgets : .windows
-            if collects.contains(kind), roomAbove && onScreen && !fills && !coverOnly && !fading && bounds.width >= 80 && bounds.height >= 40, id != 0,
+            if collects.contains(kind), roomAbove && onScreen && !fills && !coverOnly && !fading && bounds.width >= 80 && (shelf || bounds.height >= 40), id != 0,
                shelf || !isCard(id, bounds, into: &checked) {
                 // Search bars like Spotlight are capsules: low and wide, with fully rounded ends.
                 let capsule = !shelf && (owner.lowercased().contains("spotlight") || (bounds.height <= 90 && bounds.width >= bounds.height * 3))
@@ -1229,19 +1251,55 @@ private enum Dock {
     private static var kept: (tile: Double, height: CGFloat)?
 
     private static var tile: Double {
-        preferences?.double(forKey: "tilesize") ?? 0
+        if let size = preferences?.double(forKey: "tilesize"), size > 0 { return size }
+        return defaultTile
     }
+
+    /// The icon size of a Dock whose size was never changed: the settings don't have it then, and it isn't the same on
+    /// every Mac, but the system tells it, as a share of the way from 16 points to 128. Asked for until it is told.
+    private static var defaultTile: Double {
+        if let toldTile { return toldTile }
+        guard let share = getTileSize?(), share > 0 else { return 64 }
+        let tile = 16 + 112 * Double(share)
+        toldTile = tile
+        return tile
+    }
+
+    private static var toldTile: Double?
+    private static let getTileSize = dlsym(
+        dlopen("/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices", RTLD_LAZY),
+        "CoreDockGetTileSize"
+    ).map { unsafeBitCast($0, to: (@convention(c) () -> Float).self) }
 
     /// The room a Dock of the current icon size keeps when it stays out: as it last kept, or else reckoned from the
     /// icon size, which comes out up to a point off.
     static var height: CGFloat {
         let tile = Self.tile
         if let kept, kept.tile == tile { return kept.height }
-        return (tile > 0 ? tile : 48) * 86 / 60
+        if #available(macOS 26, *) { return tile + (tile < 48 ? 20 : 26) }
+        return tile + (tile < 48 ? 17 : 21)
     }
 
     static func keep(_ height: CGFloat) {
         kept = (tile, height)
+    }
+
+    /// The room a Dock that is out would keep if it stayed out, felt for from the bottom of the screen up, nil if it isn't
+    /// found: its window spans the screen but answers to the pointer only about as far up as that room, and further up over
+    /// icons grown under the pointer. The pointer is far from one end at least, so the lower end counts.
+    static func feel(_ window: CGWindowID, from left: CGFloat, to right: CGFloat, bottom: CGFloat) -> CGFloat? {
+        let tops = [left + 12, right - 12].map { x in
+            var top = 0, over = 200
+            while over - top > 1 {
+                let middle = (top + over) / 2
+                let point = NSPoint(x: x, y: bottom + CGFloat(middle) - 0.5)
+                if NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == Int(window) { top = middle } else { over = middle }
+            }
+            return top
+        }
+        guard let top = tops.min(), top > 20 else { return nil }
+        if #available(macOS 26, *) { return CGFloat(top + 1) }
+        return CGFloat(top - 3)
     }
 
     /// The visible shelf within the room the Dock keeps: it floats a few points above the screen edge.
