@@ -315,7 +315,7 @@ fn run_loop(commands: &Receiver<Command>, links: &Links, mut settings: Settings)
                 }
                 Command::ClearSnow(calm) => {
                     let direction = screens.first().map_or(-1.0, |screen| screen.simulation.breeze_direction());
-                    screens.iter_mut().for_each(|screen| screen.simulation.blow_away(direction, calm));
+                    screens.iter_mut().for_each(|screen| screen.simulation.clear_snow(direction, calm));
                 }
                 Command::Holidays { halloween, new_year } => {
                     settings.halloween = halloween;

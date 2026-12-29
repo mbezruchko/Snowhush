@@ -441,9 +441,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     }
 
     @objc private func clearSnow() {
-        let direction = screens.first?.simulation.breezeDirection ?? -1
         let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        for snow in screens { snow.simulation.blowAway(direction: direction, calm: calm) }
+        for snow in screens { snow.clearWithJCB(calm: calm) }
     }
 
     @objc private func toggleBehindWindows() {
