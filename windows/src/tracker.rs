@@ -328,7 +328,10 @@ impl Tracker {
             let room_above = ((r.top - area.top) as f32 * sy >= 6.0 && frame.max_y() < height) || self.below_display(name, r, sy);
             let on_screen = frame.max_x() > 0.0 && frame.min_x() < width && frame.max_y() > 0.0;
             let here = self.owners.get(&window.id).is_none_or(|owner| owner == name);
-            if here && room_above && on_screen && !fills_screen && !window.cover_only && frame.width >= 80.0 && frame.height >= 40.0 {
+            // A big window with room above it keeps its ledge: only `room_above` decides whether snow can settle on
+            // its top edge. Dropping every window that covers most of the display ignored almost full-screen windows
+            // whose tops are well down the screen (issue #138).
+            if here && room_above && on_screen && !window.cover_only && frame.width >= 80.0 && frame.height >= 40.0 {
                 let radius = window.radius.min(frame.width / 2.0).min(frame.height / 2.0);
                 let region = Rect { x: frame.x, y: frame.max_y() - radius, width: frame.width, height: 40.0 + radius };
                 surfaces.push(WindowSurface {
