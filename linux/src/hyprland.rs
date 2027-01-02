@@ -5,7 +5,7 @@
 //! moves and for a moment after anything Hyprland announces; the pointer at the frame rate while it moves. Both
 //! are asked for less, or not at all, while the snow doesn't need them: see `Demand`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::log;
+use crate::shell::Shell;
 use crate::source::{self, Display, Report, Shared, Window};
 
 /// How often the windows are asked for while nothing moves, to notice one starting to.
@@ -110,6 +111,16 @@ impl Client {
 struct Point {
     x: f64,
     y: f64,
+}
+
+#[derive(Deserialize)]
+struct LayerLevels {
+    levels: HashMap<String, Vec<LayerRef>>,
+}
+
+#[derive(Deserialize)]
+struct LayerRef {
+    namespace: String,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +222,7 @@ pub fn start(shared: Arc<Shared>, folder: PathBuf) -> Result<(), String> {
             let mut moved_at: Option<Instant> = None;
             let mut event_at: Option<Instant> = None;
             let mut failing: Option<Duration> = None;
+            let mut shell = Shell::new();
             loop {
                 let demand = shared.windows_demand();
                 let (mut report, places) = match ask(&requests, decoration) {
@@ -238,6 +250,7 @@ pub fn start(shared: Arc<Shared>, folder: PathBuf) -> Result<(), String> {
                     decoration = self::decoration(&requests).unwrap_or(decoration);
                 }
                 let now = Instant::now();
+                report.fixtures = shell.fixtures(now, || layers(&requests));
                 if let Some((_, before)) = &last
                     && places.iter().any(|(id, place)| before.get(id).is_some_and(|was| was != place))
                 {
@@ -253,6 +266,9 @@ pub fn start(shared: Arc<Shared>, folder: PathBuf) -> Result<(), String> {
                 let Some(lines) = shared.wait(&announcements, demand, wait) else { return };
                 if !lines.is_empty() {
                     event_at = Some(Instant::now());
+                    if lines.iter().any(|line| line.starts_with("openlayer") || line.starts_with("closelayer")) {
+                        shell.layers_changed(Instant::now());
+                    }
                     if lines.iter().any(|line| line.starts_with("configreloaded"))
                         && let Ok(fresh) = self::decoration(&requests)
                     {
@@ -268,6 +284,12 @@ pub fn start(shared: Arc<Shared>, folder: PathBuf) -> Result<(), String> {
 fn decoration(socket: &Path) -> Result<Decoration, String> {
     let option = |name: &str| request::<IntOption>(socket, &format!("j/getoption {name}")).map(|option| option.int.unwrap_or(0).max(0) as f64);
     Ok(Decoration { border: option("general:border_size")?, rounding: option("decoration:rounding")? })
+}
+
+/// The namespaces of the layer surfaces showing on any display.
+fn layers(socket: &Path) -> Result<HashSet<String>, String> {
+    let displays: HashMap<String, LayerLevels> = request(socket, "j/layers")?;
+    Ok(displays.into_values().flat_map(|display| display.levels.into_values().flatten()).map(|layer| layer.namespace).collect())
 }
 
 /// The displays and windows as Hyprland has them now, and where each window is.

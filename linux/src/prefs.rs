@@ -33,6 +33,8 @@ pub struct Settings {
     pub max_performance: bool,
     /// How opaque what falls is drawn, in percent.
     pub opacity: u32,
+    /// How big snowflakes, leaves and petals are drawn, in percent of their usual size.
+    pub flake_size: u32,
     /// Snow lies in the wallpaper's picture: Accumulate's Wallpaper.
     pub wallpaper: bool,
     /// Deep Interaction: the snow falls into the wallpaper's depth, behind what is nearer in it.
@@ -88,6 +90,7 @@ impl Settings {
             new_year: Choice { on: read("newYearOn").is_some_and(|v| v != 0), skipped: read("newYearSkipped").unwrap_or(0) },
             max_performance: read("performance").is_some_and(|v| v == 1),
             opacity: read("fallingOpacity").map_or(100, |v| v.clamp(10, 100)),
+            flake_size: read("flakeSize").map_or(100, |v| v.clamp(50, 300)),
             wallpaper: read("settleWallpaper").is_some_and(|v| v != 0),
             depth: read("wallpaperDepth").is_none_or(|v| v != 0),
             picture_level: read("pictureLevel").map_or(0, |v| v.min(2000)),
@@ -109,7 +112,7 @@ impl Settings {
             .ok()
             .and_then(|text| text.lines().find_map(|line| line.strip_prefix("fightThrows=").and_then(|v| v.trim().parse::<u32>().ok())));
         let text = format!(
-            "intensity={}\nsettleGround={}\nsettlePanel={}\nmeltSnow={}\nsnowOnWindows={}\nbehindWindows={}\nshowOverFullScreen={}\nshowInScreenshots={}\ninstalledAt={}\nhalloweenOn={}\nhalloweenSkipped={}\nnewYearOn={}\nnewYearSkipped={}\nmode={}\nmixed={}\nmix0={}\nmix1={}\nautumn={}\nperformance={}\nfallingOpacity={}\nsettleWallpaper={}\nwallpaperDepth={}\npictureLevel={}\nfightThrows={}\nwind={}\nwindDirection={}\nwindRandom={}\n",
+            "intensity={}\nsettleGround={}\nsettlePanel={}\nmeltSnow={}\nsnowOnWindows={}\nbehindWindows={}\nshowOverFullScreen={}\nshowInScreenshots={}\ninstalledAt={}\nhalloweenOn={}\nhalloweenSkipped={}\nnewYearOn={}\nnewYearSkipped={}\nmode={}\nmixed={}\nmix0={}\nmix1={}\nautumn={}\nperformance={}\nfallingOpacity={}\nflakeSize={}\nsettleWallpaper={}\nwallpaperDepth={}\npictureLevel={}\nfightThrows={}\nwind={}\nwindDirection={}\nwindRandom={}\n",
             self.intensity,
             self.ground as u32,
             self.panel as u32,
@@ -130,6 +133,7 @@ impl Settings {
             (self.picked.mode == Mode::Autumn) as u32,
             self.max_performance as u32,
             self.opacity,
+            self.flake_size,
             self.wallpaper as u32,
             self.depth as u32,
             self.picture_level,

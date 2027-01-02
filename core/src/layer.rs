@@ -100,7 +100,8 @@ pub struct SnowLayer {
     capacity: Vec<f32>,
     depth: f32,
     phases: (f32, f32),
-    corner: (f32, f32),
+    /// The radius of the left corner and of the right one, and the exponent of their curve.
+    corner: (f32, f32, f32),
     supported: Vec<bool>,
     supported_range: Option<(usize, usize)>,
     parity: bool,
@@ -150,7 +151,7 @@ impl SnowLayer {
             capacity: Vec::new(),
             depth,
             phases,
-            corner: (0.0, 2.0),
+            corner: (0.0, 0.0, 2.0),
             supported: vec![false; columns],
             supported_range: None,
             parity: false,
@@ -201,11 +202,11 @@ impl SnowLayer {
     }
 
     /// Rounds the bed's ends like the window's corners: a superellipse quadrant of the given radius.
-    pub fn shape_corners(&mut self, radius: f32, exponent: f32) {
-        if radius == self.corner.0 && exponent == self.corner.1 {
+    pub fn shape_corners(&mut self, left: f32, right: f32, exponent: f32) {
+        if (left, right, exponent) == self.corner {
             return;
         }
-        self.corner = (radius, exponent);
+        self.corner = (left, right, exponent);
         self.update_bed();
     }
 
@@ -654,17 +655,14 @@ impl SnowLayer {
     }
 
     fn update_bed(&mut self) {
-        let (radius, exponent) = self.corner;
+        let (left, right, exponent) = self.corner;
         let span = self.width();
         let column_width = self.column_width;
         self.bed = (0..self.heights.len())
             .map(|i| {
-                if radius <= 0.0 {
-                    return 0.0;
-                }
                 let x = (i as f32 + 0.5) * column_width;
-                let inset = x.min(span - x);
-                if inset >= radius {
+                let (inset, radius) = if x < span - x { (x, left) } else { (span - x, right) };
+                if radius <= 0.0 || inset >= radius {
                     return 0.0;
                 }
                 let u = 1.0 - inset / radius;

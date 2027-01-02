@@ -10,6 +10,7 @@ mod picture;
 mod prefs;
 mod render;
 mod screen;
+mod shell;
 mod snow;
 mod source;
 mod sway;

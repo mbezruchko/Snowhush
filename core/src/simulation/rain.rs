@@ -1000,7 +1000,15 @@ mod tests {
             t += DT;
             let x = 300.0 + 150.0 * (std::f32::consts::TAU * 4.0 * t).sin();
             let frame = Rect { x, y: 400.0, width: 500.0, height: 300.0 };
-            let window = WindowSurface { id: 1, frame, blockers: Vec::new(), cover: Vec::new(), corner_radius: 8.0, corner_exponent: 2.5 };
+            let window = WindowSurface {
+                id: 1,
+                frame,
+                blockers: Vec::new(),
+                cover: Vec::new(),
+                corner_radius: 8.0,
+                corner_radius_right: 8.0,
+                corner_exponent: 2.5,
+            };
             simulation.update_windows(&[window], DT, &none, &none, false);
             let before = simulation.layers[1].track_velocity;
             simulation.step(DT, V2::new(-10_000.0, -10_000.0));

@@ -77,6 +77,8 @@ pub struct Screen {
     /// Every frame at `interactive_rate`, whatever the snow is doing and whatever the power.
     pub max_rate: bool,
     surfaces: Vec<WindowSurface>,
+    /// Which of the surfaces are the shell's docks and widgets rather than windows.
+    fixtures: HashSet<WindowId>,
     windows_seen: u64,
     windows_changed_at: Instant,
     covered: bool,
@@ -146,6 +148,7 @@ impl Screen {
             interactive_rate: refresh.clamp(60, 120),
             max_rate: false,
             surfaces: Vec::new(),
+            fixtures: HashSet::new(),
             windows_seen: 0,
             windows_changed_at: Instant::now(),
             covered: false,
@@ -375,7 +378,7 @@ impl Screen {
         let panel = self.shelf.map(|shelf| {
             // Below the rounded corners only, so snow curling round them stays in front.
             let r = windows::local_rect(&shelf.rect, &self.area());
-            [r.min_x(), r.min_y(), r.max_x(), r.max_y() - shelf.radius]
+            [r.min_x(), r.min_y(), r.max_x(), r.max_y() - shelf.radius[0].max(shelf.radius[1])]
         });
         if let Err(error) = self.draw(gpu, Ambient { shadow_tint: self.shadow_tint, lantern, ..ambient }, panel, time) {
             self.failures += 1;
@@ -459,7 +462,8 @@ impl Screen {
         }
         let area = self.area();
         let listed = if snow_on_windows { report } else { &Report::default() };
-        let mut surfaces = windows::surfaces(listed, &area, self.shelf.as_ref().filter(|_| self.panel), &self.name);
+        let mut surfaces = windows::surfaces(report, &area, self.shelf.as_ref().filter(|_| self.panel), &self.name, snow_on_windows, self.panel);
+        self.fixtures = report.fixtures.iter().map(|fixture| windows::window_id(&fixture.id)).collect();
         if report.switching {
             // Windows that came with the new desktop get their snow back once they have slid in; windows on every
             // desktop keep theirs throughout.
@@ -485,9 +489,12 @@ impl Screen {
         self.windows_changed_at = now;
     }
 
-    /// Lets the snow on windows fall, keeping what lies on the panel.
+    /// Lets the snow on windows fall, keeping what lies on the panel and the shell's widgets.
     pub fn drop_window_snow(&mut self) {
-        let surfaces = windows::surfaces(&Report::default(), &self.area(), self.shelf.as_ref().filter(|_| self.panel), &self.name);
+        let shelf = self.shelf.as_ref().filter(|_| self.panel);
+        let mut surfaces = windows::surfaces(&Report::default(), &self.area(), shelf, &self.name, false, false);
+        let shelf = shelf.map(|shelf| shelf.id);
+        surfaces.extend(self.surfaces.iter().filter(|s| self.panel && self.fixtures.contains(&s.id) && Some(s.id) != shelf).cloned());
         self.simulation.update_windows(&surfaces, 0.1, &HashSet::new(), &HashSet::new(), false);
         self.simulation.covers.clear();
         self.surfaces = surfaces;

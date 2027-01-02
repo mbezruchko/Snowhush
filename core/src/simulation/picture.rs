@@ -502,7 +502,7 @@ impl SnowSimulation {
                 let light = 1.0 - ((flake.depth - 0.45) / 0.45).clamp(0.0, 1.0);
                 self.air.motes.push(Mote {
                     position: flake.position,
-                    size: flake.size,
+                    size: flake.size * self.flake_scale,
                     alpha: flake.alpha,
                     life: 1.6,
                     scene: Some((self.picture.nearness(flake.depth), light)),

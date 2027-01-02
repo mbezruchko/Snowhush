@@ -47,6 +47,8 @@ pub enum Command {
     Intensity(f32),
     /// How opaque what falls is drawn, 0.1 to 1.
     FallingOpacity(f32),
+    /// How big snowflakes, leaves and petals are drawn, in percent of their usual size.
+    FlakeSize(u32),
     /// The wind set from the menu, and whether it wanders on its own instead.
     Wind {
         wind: Wind,
@@ -329,6 +331,14 @@ impl App {
             Command::FallingOpacity(opacity) => {
                 self.settings.opacity = (opacity * 100.0).round() as u32;
                 self.screens.iter_mut().for_each(|screen| screen.simulation.falling_opacity = opacity);
+            }
+            Command::FlakeSize(size) => {
+                self.settings.flake_size = size;
+                let now = Instant::now();
+                self.screens.iter_mut().for_each(|screen| {
+                    screen.simulation.flake_scale = size as f32 / 100.0;
+                    screen.wake(now);
+                });
             }
             Command::Wind { wind, random } => {
                 self.settings.wind = wind;
@@ -928,6 +938,7 @@ fn new_simulation(bounds: &Area, settings: &Settings, budget: PowerBudget) -> Sn
     simulation.picture_depth = settings.depth;
     simulation.restore_picture(settings.picture_level as f32 / 1000.0);
     simulation.falling_opacity = settings.opacity as f32 / 100.0;
+    simulation.flake_scale = settings.flake_size as f32 / 100.0;
     simulation.set_wind(blowing(settings));
     simulation.set_modes(&settings.picked.modes());
     simulation.set_density(density(budget));

@@ -1,5 +1,6 @@
 "intensity" = "Intensität";
 "opacity" = "Deckkraft";
+"flake_size" = "Größe";
 "wind" = "Wind";
 "calm" = "Windstill";
 "random" = "Zufällig";

@@ -438,6 +438,7 @@ impl Screen {
             blockers: Vec::new(),
             cover: Vec::new(),
             corner_radius: 0.0,
+            corner_radius_right: 0.0,
             corner_exponent: 2.0,
         })
     }

@@ -20,6 +20,7 @@ fn surface(id: isize, x: f32, top: f32, width: f32) -> WindowSurface {
         blockers: Vec::new(),
         cover: Vec::new(),
         corner_radius: 8.0,
+        corner_radius_right: 8.0,
         corner_exponent: 2.5,
     }
 }
@@ -911,6 +912,7 @@ fn step_cost() {
         blockers: Vec::new(),
         cover: Vec::new(),
         corner_radius: 8.0,
+        corner_radius_right: 8.0,
         corner_exponent: 2.5,
     }];
     simulation.update_windows(&window, 0.2, &none, &none, false);
@@ -1815,4 +1817,22 @@ fn a_room_counts_hits_to_a_round_won_and_starts_another() {
     assert!(room.winner.is_none() && room.lives("ann") == STARTING_LIVES);
     room.take(Heard::Closed { full: true }, 31.0);
     assert!(matches!(room.state, State::Failed(_)) && room.players.is_empty());
+}
+
+#[test]
+fn a_bigger_flake_is_only_drawn_bigger() {
+    for mode in [Mode::Snow, Mode::Autumn, Mode::Rain] {
+        let mut simulation = SnowSimulation::new(800.0, 600.0, 0.5);
+        simulation.set_mode(mode);
+        run(&mut simulation, 2.0, AWAY);
+        let largest = |simulation: &SnowSimulation| {
+            let mut buffer = vec![Sprite::default(); simulation.sprite_count()];
+            let count = simulation.write_sprites(&mut buffer);
+            buffer[..count].iter().map(|sprite| sprite.size).fold(0.0, f32::max)
+        };
+        let usual = largest(&simulation);
+        simulation.flake_scale = 1.5;
+        let scale = if mode == Mode::Rain { 1.0 } else { 1.5 };
+        assert!((largest(&simulation) - usual * scale).abs() < 0.01, "{mode:?}");
+    }
 }

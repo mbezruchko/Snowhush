@@ -1,5 +1,6 @@
 "intensity" = "Intensidad";
 "opacity" = "Opacidad";
+"flake_size" = "Tamaño";
 "wind" = "Viento";
 "calm" = "Calma";
 "random" = "Aleatorio";
