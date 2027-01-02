@@ -87,6 +87,9 @@ pub struct Report {
     pub panels: Vec<Panel>,
     #[serde(default)]
     pub fixtures: Vec<Fixture>,
+    /// How far snow may stand up in front of a bar along the top, in logical pixels, as the shell allows it.
+    #[serde(default)]
+    pub headroom: f64,
     /// A window is being dragged or resized.
     pub moving: bool,
     /// The compositor shows something the snow mustn't be drawn over, such as niri's overview.

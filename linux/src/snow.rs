@@ -827,7 +827,7 @@ impl App {
         let Some(report) = self.report.1.clone() else { return };
         for screen in &mut self.screens {
             let Some(display) = report.screens.iter().find(|display| display.name == screen.name) else { continue };
-            screen.place(Area::bounds(display), Area::work(display), windows::shelf(&report, display));
+            screen.place(Area::bounds(display), windows::open(&report, display), windows::shelf(&report, display));
             let walls = windows::walls(display, &report.screens);
             screen.simulation.walls = walls;
             screen.simulation.neighbours = (!walls.0, !walls.1);

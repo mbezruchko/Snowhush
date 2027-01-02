@@ -251,6 +251,7 @@ pub fn start(shared: Arc<Shared>, folder: PathBuf) -> Result<(), String> {
                 }
                 let now = Instant::now();
                 report.fixtures = shell.fixtures(now, || layers(&requests));
+                report.headroom = shell.headroom();
                 if let Some((_, before)) = &last
                     && places.iter().any(|(id, place)| before.get(id).is_some_and(|was| was != place))
                 {

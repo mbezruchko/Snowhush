@@ -10,6 +10,9 @@
 //! Places are in logical pixels on the shared desktop, y down. A `dock` stands along the bottom in front of the
 //! windows; anything else lies on the desktop behind them. What it lists counts only while a layer surface with the
 //! namespace `layer` shows, so a shell that crashed leaves no snow hanging in the air.
+//!
+//! Beside `surfaces`, a `headroom` lets the snow start that far up in front of a bar along the top whose lower edge is
+//! clear: windows tiled right under the bar, with hardly a gap, then have room for snow too.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -22,12 +25,16 @@ use crate::source::Fixture;
 
 /// Past this many bytes the file isn't read: no desktop has that much on it.
 const LIMIT: u64 = 256 << 10;
+/// A window's snow never stands higher than this.
+const MOST_HEADROOM: f64 = 40.0;
 /// How long after a layer came or went they are asked for once more: one fading out may still be listed at first.
 const AGAIN: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
 struct Told {
     surfaces: Vec<Fixture>,
+    #[serde(default)]
+    headroom: f64,
 }
 
 pub struct Shell {
@@ -35,6 +42,7 @@ pub struct Shell {
     /// When the file was last written and how long it was, as last read.
     stamp: Option<(SystemTime, u64)>,
     told: Vec<Fixture>,
+    headroom: f64,
     layers: HashSet<String>,
     /// When to ask for the layers again.
     ask_at: Option<Instant>,
@@ -48,7 +56,7 @@ impl Shell {
     }
 
     fn reading(path: Option<PathBuf>) -> Shell {
-        Shell { path, stamp: None, told: Vec::new(), layers: HashSet::new(), ask_at: None, again: false }
+        Shell { path, stamp: None, told: Vec::new(), headroom: 0.0, layers: HashSet::new(), ask_at: None, again: false }
     }
 
     /// A layer surface came or went.
@@ -76,6 +84,11 @@ impl Shell {
         self.told.iter().filter(|fixture| self.layers.contains(&fixture.layer)).cloned().collect()
     }
 
+    /// How far snow may stand up in front of a bar along the top, as last read by `fixtures`.
+    pub fn headroom(&self) -> f64 {
+        self.headroom
+    }
+
     /// Reads the file if it changed; returns whether it did.
     fn read(&mut self) -> bool {
         let Some(path) = &self.path else { return false };
@@ -86,12 +99,14 @@ impl Shell {
         self.stamp = stamp;
         if stamp.is_none_or(|(_, length)| length > LIMIT) {
             self.told.clear();
+            self.headroom = 0.0;
             return true;
         }
         let told = std::fs::read(path).map_err(|error| error.to_string());
         match told.and_then(|text| serde_json::from_slice::<Told>(&text).map_err(|error| error.to_string())) {
             Ok(told) => {
                 let sound = |f: &Fixture| [f.x, f.y, f.w, f.h].iter().all(|v| v.is_finite()) && f.radius.iter().all(|v| v.is_finite());
+                self.headroom = if told.headroom.is_finite() { told.headroom.clamp(0.0, MOST_HEADROOM) } else { 0.0 };
                 self.told = told.surfaces.into_iter().filter(sound).collect();
             }
             // Keeps what it told last: caught half written, it is read again once it is whole.
@@ -116,11 +131,12 @@ mod tests {
 
         write(
             r#"{"surfaces": [{"id": "dock", "layer": "hud-dock", "dock": true, "x": 1, "y": 2, "w": 300, "h": 40},
-            {"id": "clock", "layer": "hud-widgets", "x": 1, "y": 2, "w": 300, "h": 40, "radius": [6, 20]}]}"#,
+            {"id": "clock", "layer": "hud-widgets", "x": 1, "y": 2, "w": 300, "h": 40, "radius": [6, 20]}], "headroom": 16}"#,
         );
         let found = shell.fixtures(now, showing);
         assert_eq!(found.iter().map(|fixture| fixture.id.as_str()).collect::<Vec<_>>(), ["dock"]);
         assert!(found[0].dock);
+        assert_eq!(shell.headroom(), 16.0);
         // Nothing changed: the layers aren't asked for.
         assert_eq!(shell.fixtures(now, || unreachable!()).len(), 1);
 
@@ -135,5 +151,6 @@ mod tests {
         assert_eq!(shell.fixtures(now, showing).len(), 1);
         std::fs::remove_file(&path).expect("removed");
         assert!(shell.fixtures(now, showing).is_empty());
+        assert_eq!(shell.headroom(), 0.0);
     }
 }

@@ -77,7 +77,7 @@ On Hyprland, snow also settles on a desktop shell's dock and widgets, if the she
 { "surfaces": [{ "id": "dock", "layer": "my-dock", "dock": true, "x": 700, "y": 1000, "w": 500, "h": 60, "radius": [8, 8] }] }
 ```
 
-`layer` is the namespace of the layer surface it is drawn on, and it counts only while that shows. A `dock` stands in front of the windows; without it, a widget lies on the desktop behind them. `radius` is for the top corners, left and right. Accumulate's Panel turns both on and off.
+`layer` is the namespace of the layer surface it is drawn on, and it counts only while that shows. A `dock` stands in front of the windows; without it, a widget lies on the desktop behind them. `radius` is for the top corners, left and right. Accumulate's Panel turns both on and off. A `"headroom": 24` beside `surfaces` lets snow stand that many pixels up in front of a bar along the top, so windows tiled right under it collect snow too.
 
 Each release carries an AppImage that runs on any distribution, a `.deb` and an `.rpm`. On Arch, `makepkg -si` in `linux/packaging/aur` installs the release's build as a package. To build it yourself:
 

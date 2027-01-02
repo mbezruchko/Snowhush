@@ -84,6 +84,16 @@ pub fn shelf(report: &Report, display: &Display) -> Option<Shelf> {
     Some(Shelf { id: window_id(&panel.id), rect, radius: [radius; 2] })
 }
 
+/// The least gap between a bar and a window under it for snow to lie on the window, standing up in front of the bar.
+const GAP_UNDER_BAR: f64 = 3.0;
+
+/// Where the snow shows on a display: its work area, and as much of a bar along the top as the shell lets it cover.
+pub fn open(report: &Report, display: &Display) -> Area {
+    let work = Area::work(display);
+    let up = report.headroom.min(work.y - Area::bounds(display).y).max(0.0);
+    Area { y: work.y - up, h: work.h + up, ..work }
+}
+
 fn fixture_rect(fixture: &Fixture) -> Area {
     Area { x: fixture.x, y: fixture.y, w: fixture.w, h: fixture.h }
 }
@@ -142,6 +152,8 @@ pub fn surfaces(report: &Report, area: &Area, shelf: Option<&Shelf>, display: &s
     let (width, height) = (area.w as f32, area.h as f32);
     let mut blockers: Vec<Rect> = Vec::new();
     let mut surfaces = Vec::new();
+    // Where a bar the snow may stand in front of ends.
+    let under_bar = report.screens.iter().find(|screen| screen.name == display).map(|screen| screen.ay).filter(|&y| y > area.y);
     if let Some(shelf) = shelf {
         let frame = local_rect(&shelf.rect, area);
         surfaces.push(WindowSurface {
@@ -169,7 +181,12 @@ pub fn surfaces(report: &Report, area: &Area, shelf: Option<&Shelf>, display: &s
         }
         let room_above = ((window.y - area.y) as f32 >= 6.0 && frame.max_y() < height) || below_display(report, display, window);
         let on_screen = frame.max_x() > 0.0 && frame.min_x() < width && frame.max_y() > 0.0;
-        let fills_screen = frame.width * frame.height >= width * height * 0.9;
+        // Tiled right under a bar with a gap between, even one filling the rest of the display has room for its snow, in
+        // front of the bar; one against the bar, as with no gaps, would only bury it.
+        let (room_above, fills_screen) = match under_bar {
+            Some(y) => (room_above && window.y - y >= GAP_UNDER_BAR, window.full),
+            None => (room_above, frame.width * frame.height >= width * height * 0.9),
+        };
         let here = owner(report, window).is_none_or(|owner| owner == display);
         if on_windows && here && room_above && on_screen && !fills_screen && window.solid && frame.width >= 80.0 && frame.height >= 40.0 {
             let rounded = window.decorated && !window.maximized;
@@ -332,6 +349,21 @@ mod tests {
         let shelf = shelf(&report, &report.screens[0]).expect("a shelf");
         assert_eq!(shelf.rect, Area { x: 2600.0, y: 1116.0, w: 560.0, h: 72.0 });
         assert_eq!(shelf.radius, [6.0, 20.0]);
+    }
+
+    #[test]
+    fn a_window_tiled_under_a_bar_has_room_in_front_of_it() {
+        let found = |y: f64, headroom: f64| {
+            let report = Report { headroom, ..report(vec![window(1925.0, y, 1910.0, 1138.0)]) };
+            surfaces(&report, &open(&report, &report.screens[0]), None, "eDP-1", true, false).len()
+        };
+        assert_eq!(found(57.0, 0.0), 0);
+        assert_eq!(found(57.0, 16.0), 1);
+        // With no gap, or with no bar, as its shell went, nothing changes.
+        assert_eq!(found(52.0, 16.0), 0);
+        let mut bare = Report { headroom: 16.0, ..report(Vec::new()) };
+        (bare.screens[0].ay, bare.screens[0].ah) = (0.0, 1200.0);
+        assert_eq!(open(&bare, &bare.screens[0]), Area::bounds(&bare.screens[0]));
     }
 
     #[test]
