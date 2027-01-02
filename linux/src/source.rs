@@ -57,6 +57,25 @@ pub struct Panel {
     pub h: f64,
 }
 
+/// A piece of a desktop shell snow settles on, such as a dock or a desktop widget, as the shell tells it: see `shell`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Fixture {
+    pub id: String,
+    /// The namespace of the layer surface it is drawn on: gone with that, it is gone too.
+    pub layer: String,
+    /// In front of the windows, along the bottom of the display; otherwise it lies on the desktop, behind them.
+    #[serde(default)]
+    pub dock: bool,
+    /// In logical pixels on the shared desktop.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// The radii of its top corners, left and right.
+    #[serde(default)]
+    pub radius: [f32; 2],
+}
+
 /// The displays, and the windows on the current desktop front to back.
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Report {
@@ -66,6 +85,11 @@ pub struct Report {
     pub elsewhere: Vec<String>,
     #[serde(default)]
     pub panels: Vec<Panel>,
+    #[serde(default)]
+    pub fixtures: Vec<Fixture>,
+    /// How far snow may stand up in front of a bar along the top, in logical pixels, as the shell allows it.
+    #[serde(default)]
+    pub headroom: f64,
     /// A window is being dragged or resized.
     pub moving: bool,
     /// The compositor shows something the snow mustn't be drawn over, such as niri's overview.

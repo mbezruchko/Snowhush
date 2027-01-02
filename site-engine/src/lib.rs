@@ -136,6 +136,7 @@ pub extern "C" fn engine_windows(e: *mut Engine, count: u32, interval: f32) {
             blockers: Vec::new(),
             cover: Vec::new(),
             corner_radius: w[5],
+            corner_radius_right: w[5],
             corner_exponent: w[6],
         })
         .collect();

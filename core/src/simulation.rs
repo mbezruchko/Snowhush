@@ -291,7 +291,9 @@ pub struct WindowSurface {
     pub blockers: Vec<Rect>,
     /// Frames of windows in front of any part of this one: what hides a drop running down it.
     pub cover: Vec<Rect>,
+    /// Of the top left corner, and of the top right one.
     pub corner_radius: f32,
+    pub corner_radius_right: f32,
     pub corner_exponent: f32,
 }
 
@@ -519,6 +521,8 @@ pub struct SnowSimulation {
     pub ground_at_edge: bool,
     /// How opaque snow, leaves and rain are while they fall, from the sky or off a window; once settled they show in full.
     pub falling_opacity: f32,
+    /// How big snowflakes, leaves and petals are drawn: 1 is their usual size. They heap up just the same.
+    pub flake_scale: f32,
     /// Side edges, left and right, with no display past them: a window slid past one leaves its snow heaped against the edge.
     pub walls: (bool, bool),
     /// Side edges, left and right, past which lies a display with a simulation of its own: snow on a window reaching
@@ -604,6 +608,7 @@ impl SnowSimulation {
             ground_settles: true,
             ground_at_edge: true,
             falling_opacity: 1.0,
+            flake_scale: 1.0,
             walls: (false, false),
             neighbours: (false, false),
             snowfall_held: false,
@@ -1024,8 +1029,8 @@ impl SnowSimulation {
             let sink = (rest - layer.bed[i]).clamp(0.0, LEAF_COVER * layer.blend(i).leaves);
             let petal = leaf.petal;
             Some(Sprite {
-                position: V2::new(x, layer.base().y + rest + leaf.size * 0.2 - sink),
-                size: drawn_size(petal, leaf.size, leaf.seed),
+                position: V2::new(x, layer.base().y + rest + leaf.size * self.flake_scale * 0.2 - sink),
+                size: drawn_size(petal, leaf.size, leaf.seed) * self.flake_scale,
                 alpha: leaf.fade,
                 tint_amount: if petal { smoothstep(0.3, 1.0, leaf.age / leaf.life) } else { 0.0 },
                 pose: [0.0, if is_flower(petal, leaf.seed) { FRAC_PI_2 } else { 0.0 }, 0.0, 0.0],
@@ -1042,7 +1047,7 @@ impl SnowSimulation {
                 return Sprite {
                     position: flake.position,
                     velocity: motion(flake),
-                    size: drawn_size(petal, flake.size, flake.leaf),
+                    size: drawn_size(petal, flake.size, flake.leaf) * self.flake_scale,
                     alpha: flake.alpha * self.falling_opacity,
                     pose: [0.0, tilt.map_or(0.0, |(_, direction)| direction), 0.0, 0.0],
                     leaf: [flake.leaf, flake_turn(clock, flake), tilt.map_or_else(|| tumble(clock, flake.leaf), |(face, _)| face)],
@@ -1057,7 +1062,7 @@ impl SnowSimulation {
             let mut sprite = Sprite {
                 position: flake.position,
                 velocity: flake.velocity,
-                size: flake.size,
+                size: if flake.kind == Mode::Snow { flake.size * self.flake_scale } else { flake.size },
                 alpha: flake.alpha * self.falling_opacity,
                 soft: flake.soft,
                 tint_amount: flake.tint_amount,
@@ -1086,7 +1091,7 @@ impl SnowSimulation {
                 return Sprite {
                     position: grain.position,
                     velocity: grain.velocity,
-                    size: drawn_size(petal, if grain.size >= 5.5 { grain.size } else { 6.0 + grain.seed * 4.5 }, grain.seed),
+                    size: drawn_size(petal, if grain.size >= 5.5 { grain.size } else { 6.0 + grain.seed * 4.5 }, grain.seed) * self.flake_scale,
                     alpha: 0.95 * self.falling_opacity,
                     pose: [0.0, tilt.map_or(0.0, |(_, direction)| direction), 0.0, 0.0],
                     leaf: [grain.seed, grain_turn(clock, grain), tilt.map_or_else(|| tumble(clock, grain.seed), |(face, _)| face)],
@@ -1330,7 +1335,7 @@ impl SnowSimulation {
             };
             let ledge = &mut self.layers[li];
             ledge.right = right;
-            ledge.shape_corners(surface.corner_radius, surface.corner_exponent);
+            ledge.shape_corners(surface.corner_radius, surface.corner_radius_right, surface.corner_exponent);
             let blockers: Vec<[f32; 4]> = surface.blockers.iter().map(|b| [b.min_x(), b.min_y(), b.max_x(), b.max_y()]).collect();
             ledge.occluders = blockers.iter().take(16).copied().collect();
             ledge.face = surface.frame.height;
@@ -1638,7 +1643,7 @@ impl SnowSimulation {
                     continue;
                 }
             }
-            if flake.position.y < -flake.size * 2.0 {
+            if flake.position.y < -flake.size * 2.0 * self.flake_scale.max(1.0) {
                 self.recycle(i);
             }
         }

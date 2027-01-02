@@ -42,6 +42,8 @@ const GLYPHS: [[[&[u8]; 7]; 2]; 6] = [
 /// The panel's menu can't hold a slider: Intensity and Opacity offer these, in percent.
 const INTENSITY_STOPS: [u32; 5] = [0, 25, 50, 75, 100];
 const OPACITY_STOPS: [u32; 5] = [100, 80, 60, 40, 20];
+/// How big snowflakes, leaves and petals are drawn, in percent.
+const FLAKE_SIZE_STOPS: [u32; 6] = [75, 100, 125, 150, 200, 250];
 const SPONSORS: &str = "https://github.com/sponsors/mbezruchko";
 
 pub struct Tray {
@@ -371,6 +373,26 @@ impl ksni::Tray for Tray {
                             });
                         }),
                         options: OPACITY_STOPS.iter().map(|stop| RadioItem { label: format!("{stop}%"), ..Default::default() }).collect(),
+                    }
+                    .into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
+            SubMenu {
+                label: tr("flake_size").into(),
+                visible: lies,
+                submenu: vec![
+                    RadioGroup {
+                        selected: FLAKE_SIZE_STOPS.iter().position(|&stop| stop == settings.flake_size).unwrap_or(usize::MAX),
+                        select: Box::new(|tray: &mut Tray, index| {
+                            let Some(&size) = FLAKE_SIZE_STOPS.get(index) else { return };
+                            tray.change(|settings| {
+                                settings.flake_size = size;
+                                Command::FlakeSize(size)
+                            });
+                        }),
+                        options: FLAKE_SIZE_STOPS.iter().map(|stop| RadioItem { label: format!("{stop}%"), ..Default::default() }).collect(),
                     }
                     .into(),
                 ],

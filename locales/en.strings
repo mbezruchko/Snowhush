@@ -3,6 +3,7 @@
 
 "intensity" = "Intensity";
 "opacity" = "Opacity";
+"flake_size" = "Size";
 "wind" = "Wind";
 "calm" = "Calm";
 "random" = "Random";

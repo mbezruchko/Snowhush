@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use snowhush_core::geometry::Rect;
 use snowhush_core::simulation::{WindowId, WindowSurface};
 
-use crate::source::{Display, Report, Window};
+use crate::source::{Display, Fixture, Report, Window};
 
 /// Breeze and its kin round a window's top corners by a few pixels; the exact radius belongs to the
 /// decoration theme and isn't reported, so this is a close guess. Maximized windows stay square.
@@ -44,7 +44,8 @@ impl Area {
 pub struct Shelf {
     pub id: WindowId,
     pub rect: Area,
-    pub radius: f32,
+    /// Of its top corners, left and right.
+    pub radius: [f32; 2],
 }
 
 /// The bottom panel's shelf. A floating panel's window takes in the gap around it, the same on every side,
@@ -54,6 +55,10 @@ pub struct Shelf {
 /// fills the room the work area leaves.
 pub fn shelf(report: &Report, display: &Display) -> Option<Shelf> {
     let (bounds, work) = (Area::bounds(display), Area::work(display));
+    // A dock the shell tells of is drawn exactly where it says, whether or not it keeps any room.
+    if let Some(dock) = report.fixtures.iter().find(|fixture| fixture.dock && on(fixture, &bounds)) {
+        return Some(Shelf { id: window_id(&dock.id), rect: fixture_rect(dock), radius: dock.radius });
+    }
     let room = bounds.bottom() - work.bottom();
     if room < 4.0 {
         return None;
@@ -76,7 +81,27 @@ pub fn shelf(report: &Report, display: &Display) -> Option<Shelf> {
     };
     // A floating panel's corners are about as round as its gap is wide; one down at the edge is square.
     let radius = if gap >= 1.0 && !touched { gap as f32 } else { 0.0 };
-    Some(Shelf { id: window_id(&panel.id), rect, radius })
+    Some(Shelf { id: window_id(&panel.id), rect, radius: [radius; 2] })
+}
+
+/// The least gap between a bar and a window under it for snow to lie on the window, standing up in front of the bar.
+const GAP_UNDER_BAR: f64 = 3.0;
+
+/// Where the snow shows on a display: its work area, and as much of a bar along the top as the shell lets it cover.
+pub fn open(report: &Report, display: &Display) -> Area {
+    let work = Area::work(display);
+    let up = report.headroom.min(work.y - Area::bounds(display).y).max(0.0);
+    Area { y: work.y - up, h: work.h + up, ..work }
+}
+
+fn fixture_rect(fixture: &Fixture) -> Area {
+    Area { x: fixture.x, y: fixture.y, w: fixture.w, h: fixture.h }
+}
+
+/// Whether the middle of a fixture lies in this area.
+fn on(fixture: &Fixture, area: &Area) -> bool {
+    let (x, y) = (fixture.x + fixture.w / 2.0, fixture.y + fixture.h / 2.0);
+    x >= area.x && x < area.right() && y >= area.y && y < area.bottom()
 }
 
 /// KWin names windows by UUID; the simulation by number.
@@ -121,11 +146,14 @@ fn below_display(report: &Report, name: &str, window: &Window) -> bool {
 
 /// The windows on the display named `display` that snow can settle on, in its overlay coordinates: y up from
 /// the bottom of `area`, which the overlay covers one logical pixel to one. Windows whose snow belongs to
-/// another display only hide snow here. The shelf comes first: the panel is in front.
-pub fn surfaces(report: &Report, area: &Area, shelf: Option<&Shelf>, display: &str) -> Vec<WindowSurface> {
+/// another display only hide snow here. The shelf comes first: the panel is in front. What the shell has on the
+/// desktop comes last, behind the windows, which hide its snow even while they collect none themselves.
+pub fn surfaces(report: &Report, area: &Area, shelf: Option<&Shelf>, display: &str, on_windows: bool, on_fixtures: bool) -> Vec<WindowSurface> {
     let (width, height) = (area.w as f32, area.h as f32);
     let mut blockers: Vec<Rect> = Vec::new();
     let mut surfaces = Vec::new();
+    // Where a bar the snow may stand in front of ends.
+    let under_bar = report.screens.iter().find(|screen| screen.name == display).map(|screen| screen.ay).filter(|&y| y > area.y);
     if let Some(shelf) = shelf {
         let frame = local_rect(&shelf.rect, area);
         surfaces.push(WindowSurface {
@@ -133,7 +161,8 @@ pub fn surfaces(report: &Report, area: &Area, shelf: Option<&Shelf>, display: &s
             frame,
             blockers: Vec::new(),
             cover: Vec::new(),
-            corner_radius: shelf.radius,
+            corner_radius: shelf.radius[0],
+            corner_radius_right: shelf.radius[1],
             corner_exponent: 2.0,
         });
         blockers.push(frame);
@@ -152,9 +181,14 @@ pub fn surfaces(report: &Report, area: &Area, shelf: Option<&Shelf>, display: &s
         }
         let room_above = ((window.y - area.y) as f32 >= 6.0 && frame.max_y() < height) || below_display(report, display, window);
         let on_screen = frame.max_x() > 0.0 && frame.min_x() < width && frame.max_y() > 0.0;
-        let fills_screen = frame.width * frame.height >= width * height * 0.9;
+        // Tiled right under a bar with a gap between, even one filling the rest of the display has room for its snow, in
+        // front of the bar; one against the bar, as with no gaps, would only bury it.
+        let (room_above, fills_screen) = match under_bar {
+            Some(y) => (room_above && window.y - y >= GAP_UNDER_BAR, window.full),
+            None => (room_above, frame.width * frame.height >= width * height * 0.9),
+        };
         let here = owner(report, window).is_none_or(|owner| owner == display);
-        if here && room_above && on_screen && !fills_screen && window.solid && frame.width >= 80.0 && frame.height >= 40.0 {
+        if on_windows && here && room_above && on_screen && !fills_screen && window.solid && frame.width >= 80.0 && frame.height >= 40.0 {
             let rounded = window.decorated && !window.maximized;
             let radius = window.radius.unwrap_or(if rounded { CORNER_RADIUS } else { 0.0 }).min(frame.width / 2.0).min(frame.height / 2.0);
             let region = Rect { x: frame.x, y: frame.max_y() - radius, width: frame.width, height: 40.0 + radius };
@@ -164,10 +198,29 @@ pub fn surfaces(report: &Report, area: &Area, shelf: Option<&Shelf>, display: &s
                 blockers: blockers.iter().filter(|b| intersects(b, &region)).copied().collect(),
                 cover: blockers.iter().filter(|b| intersects(b, &frame)).copied().collect(),
                 corner_radius: radius,
+                corner_radius_right: radius,
                 corner_exponent: 2.0,
             });
         }
         blockers.push(frame);
+    }
+    for fixture in report.fixtures.iter().filter(|fixture| on_fixtures && !fixture.dock && on(fixture, area)) {
+        let frame = local_rect(&fixture_rect(fixture), area);
+        if fixture.y - area.y < 6.0 || frame.width < 40.0 || frame.height < 20.0 {
+            continue;
+        }
+        let [left, right] = fixture.radius.map(|radius| radius.clamp(0.0, frame.width.min(frame.height) / 2.0));
+        let radius = left.max(right);
+        let region = Rect { x: frame.x, y: frame.max_y() - radius, width: frame.width, height: 40.0 + radius };
+        surfaces.push(WindowSurface {
+            id: window_id(&fixture.id),
+            frame,
+            blockers: blockers.iter().filter(|b| intersects(b, &region)).copied().collect(),
+            cover: blockers.iter().filter(|b| intersects(b, &frame)).copied().collect(),
+            corner_radius: left,
+            corner_radius_right: right,
+            corner_exponent: 2.0,
+        });
     }
     surfaces
 }
@@ -255,4 +308,79 @@ pub fn local_rect(rect: &Area, area: &Area) -> Rect {
 
 fn intersects(a: &Rect, b: &Rect) -> bool {
     a.min_x() < b.max_x() && b.min_x() < a.max_x() && a.min_y() < b.max_y() && b.min_y() < a.max_y()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AREA: Area = Area { x: 1920.0, y: 52.0, w: 1920.0, h: 1148.0 };
+
+    fn fixture(id: &str, dock: bool, x: f64, y: f64, w: f64, h: f64) -> Fixture {
+        Fixture { id: id.into(), layer: "shell".into(), dock, x, y, w, h, radius: [6.0, 20.0] }
+    }
+
+    fn report(windows: Vec<Window>) -> Report {
+        let display = Display { name: "eDP-1".into(), x: 1920.0, y: 0.0, w: 1920.0, h: 1200.0, ax: 1920.0, ay: 52.0, aw: 1920.0, ah: 1148.0 };
+        let fixtures = vec![fixture("clock", false, 3444.0, 72.0, 372.0, 156.0), fixture("dock", true, 2600.0, 1116.0, 560.0, 72.0)];
+        Report { screens: vec![display], windows, fixtures, ..Report::default() }
+    }
+
+    fn window(x: f64, y: f64, w: f64, h: f64) -> Window {
+        Window {
+            id: "window".into(),
+            class: "kitty".into(),
+            x,
+            y,
+            w,
+            h,
+            solid: true,
+            full: false,
+            above: false,
+            decorated: true,
+            maximized: false,
+            radius: Some(8.0),
+        }
+    }
+
+    #[test]
+    fn a_dock_that_keeps_no_room_is_a_shelf() {
+        let report = report(Vec::new());
+        let shelf = shelf(&report, &report.screens[0]).expect("a shelf");
+        assert_eq!(shelf.rect, Area { x: 2600.0, y: 1116.0, w: 560.0, h: 72.0 });
+        assert_eq!(shelf.radius, [6.0, 20.0]);
+    }
+
+    #[test]
+    fn a_window_tiled_under_a_bar_has_room_in_front_of_it() {
+        let found = |y: f64, headroom: f64| {
+            let report = Report { headroom, ..report(vec![window(1925.0, y, 1910.0, 1138.0)]) };
+            surfaces(&report, &open(&report, &report.screens[0]), None, "eDP-1", true, false).len()
+        };
+        assert_eq!(found(57.0, 0.0), 0);
+        assert_eq!(found(57.0, 16.0), 1);
+        // With no gap, or with no bar, as its shell went, nothing changes.
+        assert_eq!(found(52.0, 16.0), 0);
+        let mut bare = Report { headroom: 16.0, ..report(Vec::new()) };
+        (bare.screens[0].ay, bare.screens[0].ah) = (0.0, 1200.0);
+        assert_eq!(open(&bare, &bare.screens[0]), Area::bounds(&bare.screens[0]));
+    }
+
+    #[test]
+    fn widgets_lie_behind_the_windows() {
+        let over = report(vec![window(3300.0, 60.0, 400.0, 400.0)]);
+        let found = surfaces(&over, &AREA, None, "eDP-1", true, true);
+        assert_eq!(found.iter().map(|surface| surface.id).collect::<Vec<_>>(), [window_id("window"), window_id("clock")]);
+        assert_eq!(found[1].blockers, [found[0].frame]);
+        assert_eq!((found[1].frame.x, found[1].frame.max_y()), (1524.0, 1128.0));
+        assert_eq!((found[1].corner_radius, found[1].corner_radius_right), (6.0, 20.0));
+    }
+
+    #[test]
+    fn a_window_collecting_no_snow_still_hides_a_widgets() {
+        let found = surfaces(&report(vec![window(3300.0, 60.0, 400.0, 400.0)]), &AREA, None, "eDP-1", false, true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].blockers.len(), 1);
+        assert!(surfaces(&report(Vec::new()), &AREA, None, "eDP-1", true, false).is_empty());
+    }
 }

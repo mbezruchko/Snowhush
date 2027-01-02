@@ -1,5 +1,6 @@
 "intensity" = "強さ";
 "opacity" = "不透明度";
+"flake_size" = "大きさ";
 "wind" = "風";
 "calm" = "無風";
 "random" = "ランダム";
